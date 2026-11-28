@@ -1,7 +1,7 @@
 import { Controller, Get, Injectable, CanActivate, ExecutionContext, Logger, ServiceUnavailableException, type CallHandler, type NestInterceptor } from '@nestjs/common';
 import type { Request, Response, NextFunction } from 'express';
 import type { Observable } from 'rxjs';
-import type { DatabaseService } from './database.service.js';
+import { DatabaseService } from './database.service.js';
 
 type CircuitState = 'closed' | 'open' | 'half-open';
 
