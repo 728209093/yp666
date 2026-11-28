@@ -2,8 +2,8 @@
 Description=YP666 website API
 Wants=network-online.target
 After=network-online.target
-StartLimitIntervalSec=60
-StartLimitBurst=10
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -16,16 +16,38 @@ Environment=HOST=127.0.0.1
 Environment=PORT=3001
 Environment=TRUST_PROXY=loopback
 Environment=PATH=/opt/yp666/runtime/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_OPTIONS=--max-old-space-size=512
 ExecStart=/opt/yp666/runtime/bin/node /opt/yp666/current/apps/api/dist/main.js
 Restart=on-failure
-RestartSec=3
+RestartSec=5
+TimeoutStartSec=90
 TimeoutStopSec=30
 KillSignal=SIGTERM
+KillMode=mixed
 UMask=0027
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryHigh=512M
+MemoryMax=768M
+TasksMax=256
+LimitNOFILE=65536
+CPUQuota=200%
+OOMPolicy=stop
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ReadWritePaths=/opt/yp666/shared/data
 SyslogIdentifier=yp666-api
 
