@@ -168,7 +168,7 @@ export class ResilienceController {
 @Injectable()
 export class RequestConcurrencyMiddleware {
   private active = 0;
-  constructor(private readonly maximum = 250) {}
+  private readonly maximum = 250;
   use(request: Request, response: Response, next: NextFunction) {
     const path = request.path || request.url.split('?')[0];
     if (path.endsWith('/live')) { next(); return; }
