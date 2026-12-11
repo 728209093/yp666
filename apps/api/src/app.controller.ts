@@ -2,6 +2,7 @@ import { Body, CanActivate, Controller, ExecutionContext, Get, HttpCode, Injecta
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { AppService } from './app.service.js';
+import {mediaStore} from './media-store.js';
 import { DatabaseService } from './database.service.js';
 import { adminCookie, cookieOptions, parse, visitorCookie } from './security.js';
 import { captchaProvider } from './config.js';
@@ -89,7 +90,7 @@ export class PublicController {
     const record=await visitor(this.app,request,response);
     const {published}=await this.app.site();
     await this.app.assertVerified(record.id,published);
-    return published;
+    return mediaStore.document(published);
   }
 
   @Get('visitor/messages')

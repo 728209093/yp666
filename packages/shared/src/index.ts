@@ -66,7 +66,9 @@ export const siteDocumentSchema = z.object({settings: settingsSchema, blocks: z.
 export type SiteSettings = z.infer<typeof settingsSchema>;
 export type ContentBlock = z.infer<typeof blockSchema>;
 export type FaqItem = z.infer<typeof faqSchema>;
-export type SiteDocument = z.infer<typeof siteDocumentSchema>;
+export interface MediaPresentation {width: number; height: number; sources?: {url: string; width: number}[]; posterUrl?: string; playbackUrl?: string}
+// Derived media are added by the server and are never accepted as saved settings.
+export type SiteDocument = z.infer<typeof siteDocumentSchema> & {media?: Record<string, MediaPresentation>};
 export interface BootstrapResponse {
   site: Pick<SiteSettings, 'brandName' | 'serviceNameFontSize' | 'title' | 'subtitle' | 'avatarUrl' | 'primaryColor' | 'verificationEnabled' | 'verificationBackgroundUrl' | 'pageTitle' | 'faviconUrl' | 'loadingText' | 'avatarShape' | 'entryText' | 'chatHintFontSize' | 'fontSizes'>;
   verificationRequired: boolean;
@@ -78,8 +80,8 @@ export interface SliderChallenge {id: string; kind: 'slider'; background: string
 export interface VerificationResponse {verified: boolean; expiresAt: string}
 export type MessageType = 'text' | 'richtext' | 'image' | 'video';
 export interface SendMessageInput {content?: string; type?: MessageType; mediaUrl?: string; fileName?: string}
-export interface UploadResponse {url: string; type: 'image' | 'video'; fileName: string}
-export interface ChatMessage {id: string; role: 'visitor' | 'assistant' | 'admin'; content: string; type: MessageType; mediaUrl?: string; fileName?: string; createdAt: string}
+export interface UploadResponse {url: string; type: 'image' | 'video'; fileName: string; presentation?: MediaPresentation}
+export interface ChatMessage {id: string; role: 'visitor' | 'assistant' | 'admin'; content: string; type: MessageType; mediaUrl?: string; fileName?: string; presentation?: MediaPresentation; createdAt: string}
 export interface AdminContentResponse {draft: SiteDocument; published: SiteDocument; publishedAt: string | null}
 export interface ConversationSummary {id: string; visitorLabel: string; lastMessage: string; unreadCount: number; updatedAt: string; createdAt: string}
 export interface ConversationDetail {conversation: ConversationSummary; messages: ChatMessage[]}

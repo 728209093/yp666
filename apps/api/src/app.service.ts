@@ -1,4 +1,4 @@
-import { Injectable, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { randomInt, randomUUID, createHash } from 'node:crypto';
 import { mkdir, writeFile, unlink } from 'node:fs/promises';
@@ -20,6 +20,7 @@ import { assertUploadStorage, decodeUpload } from './media.js';
 import { assertNewPassword } from './password.js';
 import { normalizeSiteDocument } from './site-content.js';
 import { type VisitMetadata, type VisitQuery } from './visits.js';
+import {mediaStore} from './media-store.js';
 
 const MS_MINUTE=60_000;
 const ADMIN_SESSION_HOURS=12;
@@ -33,7 +34,7 @@ const messagePreview=(message:{type?:string;content:string}|undefined)=>!message
 const summaryShape=(row: {id:string;visitorLabel:string;unreadCount:number;createdAt:Date;updatedAt:Date;messages:{content:string;type?:string}[]}): ConversationSummary => ({id:row.id,visitorLabel:row.visitorLabel,unreadCount:row.unreadCount,createdAt:row.createdAt.toISOString(),updatedAt:row.updatedAt.toISOString(),lastMessage:messagePreview(row.messages[0])});
 type UploadOwner={visitorId:string;adminId?:never}|{adminId:string;visitorId?:never};
 
-function clampSite(value: unknown): SiteDocument { return normalizeSiteDocument(value); }
+function clampSite(value: unknown): Omit<SiteDocument,'media'> { return normalizeSiteDocument(value); }
 
 const visitTransactionOptions={maxWait:15_000,timeout:15_000};
 // Retry only rolled-back write conflicts or this daily-visit unique key.
@@ -58,8 +59,9 @@ async function retryVisitTransaction<T>(work: () => Promise<T>): Promise<T> {
 
 
 @Injectable()
-export class AppService implements OnApplicationBootstrap {
+export class AppService implements OnApplicationBootstrap,OnModuleDestroy {
   constructor(private readonly db: DatabaseService) {}
+  onModuleDestroy(){mediaStore.stop();}
 
   async onApplicationBootstrap() {
     const now=new Date();
@@ -74,6 +76,7 @@ export class AppService implements OnApplicationBootstrap {
     const initial=JSON.parse(JSON.stringify(defaultDocument));
     await this.db.site.upsert({where:{id:1},create:{id:1,draft:initial,published:initial,publishedAt:now},update:{}});
     await this.db.$queryRaw`SELECT 1`;
+    mediaStore.start();
   }
 
   async getVisitor(rawToken: string | undefined,create=true) {
@@ -172,7 +175,7 @@ export class AppService implements OnApplicationBootstrap {
 
   async messages(visitorId:string) {
     const conversation=await this.db.conversation.findUnique({where:{visitorId},include:{messages:{orderBy:[{createdAt:'desc'},{id:'desc'}],take:300}}});
-    return conversation?.messages.reverse().map(messageShape)||[];
+    return mediaStore.messages(conversation?.messages.reverse().map(messageShape)||[]);
   }
 
   private async messageData(input:MessageInput,owner:UploadOwner) {
@@ -202,7 +205,7 @@ export class AppService implements OnApplicationBootstrap {
 
   async adminContent():Promise<AdminContentResponse> {
     const {row,draft,published}=await this.site();
-    return {draft,published,publishedAt:row.publishedAt?.toISOString()||null};
+    return {draft:await mediaStore.document(draft),published:await mediaStore.document(published),publishedAt:row.publishedAt?.toISOString()||null};
   }
 
   async saveDraft(document:unknown):Promise<AdminContentResponse> {
@@ -258,7 +261,7 @@ export class AppService implements OnApplicationBootstrap {
     if(!conversation)throw new NotFoundException('会话不存在');
     conversation.messages.reverse();
     await this.db.conversation.updateMany({where:{id,unreadCount:conversation.unreadCount},data:{unreadCount:0,updatedAt:conversation.updatedAt}});
-    return {conversation:summaryShape({...conversation,unreadCount:0,messages:conversation.messages.slice(-1)}),messages:conversation.messages.map(messageShape)};
+    return {conversation:summaryShape({...conversation,unreadCount:0,messages:conversation.messages.slice(-1)}),messages:await mediaStore.messages(conversation.messages.map(messageShape))};
   }
 
   async reply(id:string,input:MessageInput,adminId:string):Promise<ChatMessage[]> {
@@ -271,7 +274,7 @@ export class AppService implements OnApplicationBootstrap {
       this.db.conversation.update({where:{id},data:{unreadCount:0,updatedAt:now}}),
     ]);
     const rows=await this.db.message.findMany({where:{conversationId:id},orderBy:[{createdAt:'desc'},{id:'desc'}],take:500});
-    return rows.reverse().map(messageShape);
+    return mediaStore.messages(rows.reverse().map(messageShape));
   }
 
   async uploadLimits() {
@@ -296,7 +299,8 @@ export class AppService implements OnApplicationBootstrap {
     await writeFile(path,media.data,{flag:'wx',mode:0o640});
     try {await this.db.mediaUpload.create({data:{url,type:media.type,fileName,...owner}});}
     catch(error) {await unlink(path).catch(()=>{});throw error;}
-    return {url,type:media.type,fileName};
+    const presentation=await mediaStore.register(url,media.type,media);
+    return {url,type:media.type,fileName,...(presentation?{presentation}:{})};
   }
 
   async adminFromToken(token:string|undefined) {

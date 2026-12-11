@@ -63,7 +63,7 @@ async function main() {
   app.use('/api', (request: import('express').Request, response: Response, next: import('express').NextFunction) => concurrency.use(request, response, next));
   app.useStaticAssets(uploadDirectory, {prefix: '/uploads/', index: false, dotfiles: 'deny', setHeaders: response => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Cache-Control', 'public, max-age=604800');
+    response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   }});
   app.setGlobalPrefix('api');
   app.useGlobalFilters(new ApiExceptionFilter(app.get(ResilienceService)));

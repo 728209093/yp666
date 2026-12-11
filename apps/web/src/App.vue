@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ArrowDown, ArrowRight, BellRing, Check, ChevronRight, CircleHelp, ExternalLink, ImagePlus, LoaderCircle, Megaphone, Plus, RefreshCw, ShieldCheck, Smile, Video, X } from 'lucide-vue-next';
 import DOMPurify from 'dompurify';
-import type { BootstrapResponse, ChatMessage, SiteDocument } from '@yp666/shared';
+import type { BootstrapResponse, ChatMessage, MediaPresentation, SiteDocument } from '@yp666/shared';
 import { chatTextDefaults, chatTypographyStyle, entryTextDefaults, defaultUploadLimits, formatChatText, richTextFontFamilies, richTextFontSizes, uploadLimitsSchema } from '@yp666/shared';
 import { api, ApiError } from './api';
 import { formatChatTime, needsTimeSeparator } from './chat-time';
@@ -24,6 +24,7 @@ const showHelp = ref(false);
 const showEmoji = ref(false);
 const showAttachments = ref(false);
 const imagePreview = ref<{url: string; title: string} | null>(null);
+const failedImageSources = ref(new Set<string>());
 const scroller = ref<HTMLElement>();
 const composer = ref<HTMLTextAreaElement>();
 const imageInput = ref<HTMLInputElement>();
@@ -85,6 +86,23 @@ const chatBackground = computed(() => backgroundStyle(content.value?.settings.ch
 
 function safeLink(value: string): string | undefined { return /^https?:\/\//i.test(value) ? value : undefined; }
 function safeAsset(value: string | undefined): string | undefined { return value && (/^https?:\/\//i.test(value) || /^\/(?:assets|uploads)\/[\w./-]+$/.test(value)) ? value : undefined; }
+function imageDimensions(presentation?: MediaPresentation) {
+  return presentation && Number.isFinite(presentation.width) && Number.isFinite(presentation.height) && presentation.width > 0 && presentation.height > 0
+    ? {width: presentation.width, height: presentation.height} : {};
+}
+function imageSources(url: string | undefined, presentation?: MediaPresentation): string | undefined {
+  if (!url || failedImageSources.value.has(url) || !presentation?.sources?.length || !imageDimensions(presentation).width) return undefined;
+  const sources = new Map<number, string>();
+  for (const source of presentation.sources) if (safeAsset(source.url) && Number.isInteger(source.width) && source.width > 0 && source.width <= presentation.width) sources.set(source.width, source.url);
+  if (safeAsset(url)) sources.set(presentation.width, url);
+  return [...sources].sort(([left], [right]) => left - right).map(([width, source]) => `${source.replace(/[\s,]/g, value => encodeURIComponent(value))} ${width}w`).join(', ') || undefined;
+}
+function imageSourceFailed(event: Event, url?: string) {
+  const image = event.target as HTMLImageElement;
+  if (!url || !image.hasAttribute('srcset')) return;
+  failedImageSources.value = new Set([...failedImageSources.value, url]);
+  image.removeAttribute('srcset'); image.src = url;
+}
 function backgroundStyle(value: string | undefined) { const url = safeAsset(value); return url ? {backgroundImage: `linear-gradient(rgba(247,249,244,.2),rgba(247,249,244,.2)), url(${JSON.stringify(url)})`} : {}; }
 function imageFallback(event: Event) { const image = event.target as HTMLImageElement; if (!image.src.endsWith('/assets/avatar.svg')) image.src = '/assets/avatar.svg'; }
 function pause(milliseconds: number) { return new Promise(resolve => setTimeout(resolve, milliseconds)); }
@@ -239,7 +257,13 @@ async function refreshMessages() {
       if (mustVerify.value && content.value) { expireSession(); return; }
     }
     if (!content.value) return;
-    if (!sending.value) { const revision = historyRevision; const history = await api<ChatMessage[]>('/visitor/messages'); if (!sending.value && revision === historyRevision && (history.length !== messages.value.length || history.at(-1)?.id !== messages.value.at(-1)?.id)) await applyHistory(history); }
+    if (!sending.value) {
+      const revision = historyRevision; const history = await api<ChatMessage[]>('/visitor/messages');
+      if (!sending.value && revision === historyRevision) {
+        if (history.length !== messages.value.length || history.at(-1)?.id !== messages.value.at(-1)?.id) await applyHistory(history);
+        else if (history.some((message, index) => JSON.stringify(message.presentation) !== JSON.stringify(messages.value[index]?.presentation))) messages.value = history;
+      }
+    }
     if (Date.now() - lastSettingsCheck > 12000) { content.value = await api<SiteDocument>('/public/content'); lastSettingsCheck = Date.now(); }
   } catch (error) { if (error instanceof ApiError && error.status === 403) expireSession(); } finally { pollInFlight = false; }
 }
@@ -304,8 +328,8 @@ onBeforeUnmount(() => { disposed = true; if (poll) clearInterval(poll); if (toas
           <div v-for="block in blocks" :key="block.id" class="message-group assistant-message content-message">
             <div class="message-avatar-spacer"></div>
             <article class="content-card" :class="`content-card-${block.type}`">
-              <button v-if="block.type === 'image' && safeAsset(block.imageUrl)" class="content-image-button" type="button" :aria-label="`查看大图：${block.title || chatText.contentImageName}`" @click="imagePreview = {url: block.imageUrl, title: block.title || chatText.contentImageName}"><img class="content-card-image" :src="block.imageUrl" :alt="block.title || chatText.contentImageName" loading="lazy" /></button>
-              <VideoPlayer v-else-if="block.type === 'video' && safeAsset(block.videoUrl)" class="content-card-video" :src="block.videoUrl" :label="block.title || chatText.contentVideoName" :error-text="chatText.videoPlaybackError"/>
+              <button v-if="block.type === 'image' && safeAsset(block.imageUrl)" class="content-image-button" type="button" :aria-label="`查看大图：${block.title || chatText.contentImageName}`" @click="imagePreview = {url: block.imageUrl, title: block.title || chatText.contentImageName}"><img class="content-card-image" :src="block.imageUrl" :srcset="imageSources(block.imageUrl, content.media?.[block.imageUrl])" sizes="(max-width: 680px) calc(100vw - 67px), (max-width: 850px) calc(100vw - 128px), 710px" v-bind="imageDimensions(content.media?.[block.imageUrl])" decoding="async" @error="imageSourceFailed($event, block.imageUrl)" :alt="block.title || chatText.contentImageName" loading="lazy" /></button>
+              <VideoPlayer v-else-if="block.type === 'video' && safeAsset(block.videoUrl)" class="content-card-video" :src="block.videoUrl" :presentation="content.media?.[block.videoUrl]" :label="block.title || chatText.contentVideoName" :error-text="chatText.videoPlaybackError"/>
               <div v-if="block.title || block.content || block.type === 'link'" class="content-card-copy">
                 <h3 v-if="block.title">{{ block.title }}</h3>
                 <div v-if="block.content && block.contentFormat === 'richtext'" class="rich-message content-richtext" v-html="richText(block.content)"></div>
@@ -320,7 +344,7 @@ onBeforeUnmount(() => { disposed = true; if (poll) clearInterval(poll); if (toas
           <div v-if="separator" class="date-divider message-time-divider"><span></span><time :datetime="message.createdAt">{{ separator }}</time><span></span></div>
           <div class="message-group" :class="message.role === 'visitor' ? 'visitor-message' : 'assistant-message'">
             <img v-if="message.role !== 'visitor'" class="message-avatar" :style="avatarStyle" :src="content.settings.avatarUrl || '/assets/avatar.svg'" alt="客服头像" @error="imageFallback" />
-            <div class="message-main"><span class="message-author">{{ message.role === 'visitor' ? chatText.visitorName : `${brand} · ${message.role === 'admin' ? chatText.adminName : chatText.assistantName}` }}</span><div class="message-bubble" :class="{'media-bubble': message.type === 'image' || message.type === 'video'}"><button v-if="message.type === 'image' && safeAsset(message.mediaUrl)" class="message-image-button" type="button" aria-label="查看消息大图" @click="imagePreview = {url: message.mediaUrl!, title: message.fileName || chatText.messageImageName}"><img class="message-image" :src="message.mediaUrl" :alt="message.fileName || chatText.messageImageName" loading="lazy" @load="onMediaLoaded" /></button><VideoPlayer v-else-if="message.type === 'video' && safeAsset(message.mediaUrl)" class="message-video" :src="message.mediaUrl!" @loadedmetadata="onMediaLoaded" :label="message.fileName || chatText.messageVideoName" :error-text="chatText.videoPlaybackError"/><div v-else-if="message.type === 'richtext' && message.role !== 'visitor'" class="rich-message" v-html="richText(message.content)"></div><p v-else>{{ message.content }}</p></div><span v-if="message.role === 'visitor'" class="message-sent"><Check :size="11" /> {{ chatText.sent }}</span></div>
+            <div class="message-main"><span class="message-author">{{ message.role === 'visitor' ? chatText.visitorName : `${brand} · ${message.role === 'admin' ? chatText.adminName : chatText.assistantName}` }}</span><div class="message-bubble" :class="{'media-bubble': message.type === 'image' || message.type === 'video'}"><button v-if="message.type === 'image' && safeAsset(message.mediaUrl)" class="message-image-button" type="button" aria-label="查看消息大图" @click="imagePreview = {url: message.mediaUrl!, title: message.fileName || chatText.messageImageName}"><img class="message-image" :src="message.mediaUrl" :srcset="imageSources(message.mediaUrl, message.presentation)" sizes="(max-width: 370px) calc(100vw - 88px), (max-width: 680px) 270px, 330px" v-bind="imageDimensions(message.presentation)" decoding="async" @error="imageSourceFailed($event, message.mediaUrl)" :alt="message.fileName || chatText.messageImageName" loading="lazy" @load="onMediaLoaded" /></button><VideoPlayer v-else-if="message.type === 'video' && safeAsset(message.mediaUrl)" class="message-video" :src="message.mediaUrl!" :presentation="message.presentation" @loadedmetadata="onMediaLoaded" :label="message.fileName || chatText.messageVideoName" :error-text="chatText.videoPlaybackError"/><div v-else-if="message.type === 'richtext' && message.role !== 'visitor'" class="rich-message" v-html="richText(message.content)"></div><p v-else>{{ message.content }}</p></div><span v-if="message.role === 'visitor'" class="message-sent"><Check :size="11" /> {{ chatText.sent }}</span></div>
           </div>
           </template>
           <div v-if="sending" class="sending-indicator"><span></span><span></span><span></span><span class="sr-only">{{ chatText.sending }}</span></div><div class="chat-scroll-end"></div>

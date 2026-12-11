@@ -52,8 +52,16 @@ async function decodeMediaUpload(buffer:Buffer,originalName:string,limits:Upload
       const image=sharp(buffer,{limitInputPixels:30_000_000,failOn:'error'});
       const metadata=await image.metadata();
       if(!metadata.width||!metadata.height||!['jpeg','png','webp','avif','tiff'].includes(metadata.format||''))throw new Error('unsupported');
-      const data=await image.rotate().resize({width:2400,height:2400,fit:'inside',withoutEnlargement:true}).webp({quality:85}).toBuffer();
-      return {data,type:'image' as const,extension:'webp'};
+      // Preserve the readable width of long screenshots instead of shrinking their entire height to 2400px.
+      const tall=metadata.height/metadata.width>=3 && ![5,6,7,8].includes(metadata.orientation||1);
+      const resized=image.rotate().resize({width:tall?1600:2400,...(tall?{}:{height:2400}),fit:'inside',withoutEnlargement:true});
+      let data=await resized.clone().webp({quality:90,smartSubsample:true,effort:4}).toBuffer();
+      if(metadata.format==='png'||metadata.hasAlpha){
+        const lossless=await resized.clone().webp({lossless:true,effort:4}).toBuffer();
+        if(lossless.length<=data.length*1.5)data=lossless;
+      }
+      const output=await sharp(data).metadata();
+      return {data,type:'image' as const,extension:'webp',width:output.width!,height:output.height!};
     } catch {throw new BadRequestException('图片解码失败，请换一张有效图片');}
   }
   const extension=extname(originalName).toLowerCase();
@@ -76,6 +84,6 @@ async function decodeMediaUpload(buffer:Buffer,originalName:string,limits:Upload
     if(!video?.width||!video.height||video.width>7680||video.height>4320||!metadata.format?.format_name||!Number.isFinite(Number(video.nb_read_frames))||Number(video.nb_read_frames)<1)throw new BadRequestException('视频内容无效或分辨率过高');
     if(extension==='.mp4'&&!['h264','hevc','av1','vp9'].includes(video.codec_name||''))throw new BadRequestException('MP4 视频编码不受支持，请使用 H.264 编码');
     if(extension==='.webm'&&!['vp8','vp9','av1'].includes(video.codec_name||''))throw new BadRequestException('WebM 视频编码不受支持');
-    return {data:buffer,type:'video' as const,extension:extension.slice(1)};
+    return {data:buffer,type:'video' as const,extension:extension.slice(1),width:video.width,height:video.height};
   } finally {await rm(taskDirectory,{recursive:true,force:true});}
 }
