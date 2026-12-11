@@ -34,27 +34,22 @@ const playerStyle = computed(() => ({aspectRatio: `${dimensions.value.width}/${d
 
 function loadSource(source: string) {
   const player = video.value;
-  if (!player || disposed || loadedSource.value === source) return;
+  if (!player || disposed || !playbackRequested || loadedSource.value === source) return;
   loadedSource.value = source;
   // Set the source synchronously so play() stays in the user's gesture on Safari.
   player.src = source;
   player.load();
 }
-function prepare() {
-  if (!nearViewport.value || loadedSource.value || poster.value) return;
-  const source = optimized.value || original.value;
-  if (source) loadSource(source);
-}
 function observe() {
   observer?.disconnect();
   nearViewport.value = false;
   if (!frame.value) return;
-  if (typeof IntersectionObserver === 'undefined') {nearViewport.value = true; prepare(); return;}
+  if (typeof IntersectionObserver === 'undefined') {nearViewport.value = true; return;}
   const observedGeneration = generation;
   observer = new IntersectionObserver(entries => {
     if (disposed || generation !== observedGeneration) return;
     if (entries.some(entry => entry.isIntersecting)) {
-      nearViewport.value = true; observer?.disconnect(); prepare();
+      nearViewport.value = true; observer?.disconnect();
     }
   }, {rootMargin: '120px'});
   observer.observe(frame.value);
@@ -67,7 +62,7 @@ function reset() {
 }
 async function requestPlayback() {
   const player = video.value;
-  if (!player || disposed) return;
+  if (!player || disposed || !playbackRequested || !loadedSource.value) return;
   const attempt = generation;
   const source = loadedSource.value;
   try {await player.play();}
@@ -77,7 +72,7 @@ async function requestPlayback() {
   }
 }
 function fallbackToOriginal(resume: boolean): boolean {
-  if (originalFallback || !original.value || loadedSource.value === original.value) return false;
+  if (!playbackRequested || originalFallback || !original.value || loadedSource.value === original.value) return false;
   originalFallback = true;
   loadSource(original.value);
   if (resume) void requestPlayback();
@@ -97,6 +92,7 @@ function play() {
   void requestPlayback();
 }
 function mediaError() {
+  if (!playbackRequested) return;
   playing.value = false;
   if (!fallbackToOriginal(playbackRequested) && playbackRequested) playbackError.value = true;
 }
@@ -106,15 +102,14 @@ function metadata(event: Event) {
   emit('loadedmetadata', event);
 }
 watch(() => props.src, () => {reset(); observe();});
-// A background optimization finishing must not interrupt a video already loaded or playing.
-watch([poster, optimized], prepare);
+// Only the explicit play handler attaches a media source. Poster/optimization updates never load video data.
 onMounted(observe);
 onBeforeUnmount(() => {disposed = true; generation++; observer?.disconnect(); const player = video.value; if (player) {player.pause(); player.removeAttribute('src'); player.load();}});
 </script>
 
 <template>
   <div ref="frame" class="video-player">
-    <video ref="video" :poster="nearViewport ? poster : undefined" :style="playerStyle" :aria-label="label || '视频'" :controls="hasStarted" playsinline preload="metadata"
+    <video ref="video" :poster="nearViewport ? poster : undefined" :style="playerStyle" :aria-label="label || '视频'" :controls="hasStarted" playsinline preload="none"
       @play="hasStarted = true; playing = true; playbackError = false" @pause="playing = false" @ended="playing = false"
       @emptied="hasStarted = false; playing = false" @error="mediaError"
       @loadedmetadata="metadata"></video>

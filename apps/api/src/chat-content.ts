@@ -36,7 +36,7 @@ export function normalizeMessage(input:MessageInput,admin:boolean) {
     return {type:input.type,content,mediaUrl:null,fileName:null};
   }
   if(input.type==='image'||input.type==='video') {
-    if(!input.mediaUrl||!/^\/uploads\/[a-f0-9-]{36}\.(?:webp|mp4|webm)$/.test(input.mediaUrl))throw new BadRequestException('请选择本站上传的图片或视频');
+    if(!input.mediaUrl||!/^\/uploads\/[a-f0-9-]{36}\.(?:jpe?g|png|webp|avif|mp4|webm)$/.test(input.mediaUrl))throw new BadRequestException('请选择本站上传的图片或视频');
     return {type:input.type,content:input.content.trim().slice(0,4000),mediaUrl:input.mediaUrl,fileName:null};
   }
   const content=input.content.trim();

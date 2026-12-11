@@ -26,7 +26,7 @@ async function mock(page: Page, document: SiteDocument) {
   return {requests};
 }
 
-test('聊天页按屏幕选择小图，查看大图才加载高清主图', async ({page}) => {
+test('聊天页始终直接展示原图，查看大图仍使用同一原图', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   const document = structuredClone(defaultDocument);
   document.blocks = [{...block('image', 'photo'), imageUrl: '/uploads/master.webp'}];
@@ -35,10 +35,10 @@ test('聊天页按屏幕选择小图，查看大图才加载高清主图', async
   await page.goto('http://127.0.0.1:5273');
   const image = page.locator('img.content-card-image');
   await expect(image).toBeVisible();
-  await expect.poll(() => image.evaluate(node => (node as HTMLImageElement).currentSrc)).toContain('/photo-640.webp');
+  await expect.poll(() => image.evaluate(node => (node as HTMLImageElement).currentSrc)).toContain('/uploads/master.webp');
   await expect(image).toHaveAttribute('width', '2400');
   await expect(image).toHaveAttribute('height', '1200');
-  expect(state.requests).not.toContain('/uploads/master.webp');
+  expect(state.requests).toContain('/uploads/master.webp');
   await page.locator('.content-image-button').click();
   await expect(page.locator('.lightbox-content img')).toHaveAttribute('src', '/uploads/master.webp');
   await expect.poll(() => state.requests.includes('/uploads/master.webp')).toBe(true);
@@ -65,7 +65,7 @@ test('离屏旧视频不读取数据，有封面的视频点击后才请求播�
   await expect.poll(() => near.locator('video').evaluate(node => (node as HTMLVideoElement).paused)).toBe(false);
   expect(state.requests).not.toContain('/uploads/original.webm');
   await far.scrollIntoViewIfNeeded();
-  await expect(far.locator('video')).toHaveAttribute('src', '/uploads/far.webm');
+  await expect(far.locator('video')).not.toHaveAttribute('src');
 });
 
 test('播放副本不可用时回退原视频，后台优化完成不会中断当前播放', async ({page}) => {
@@ -89,31 +89,28 @@ test('播放副本不可用时回退原视频，后台优化完成不会中断�
   expect(state.requests).not.toContain('/uploads/finished.playback.mp4');
 });
 
-test('衍生小图不存在时恢复高清图片，旧图片仍使用原地址', async ({page}) => {
+test('图片元数据中的衍生地址不会替代原图，旧图片也使用原地址', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   const document = structuredClone(defaultDocument);
   document.blocks = [{...block('image', 'new'), imageUrl: '/uploads/master.webp'}, {...block('image', 'legacy'), imageUrl: '/uploads/legacy.webp', sortOrder: 1}];
   document.media = {'/uploads/master.webp': {width: 2400, height: 1200, sources: [{url: '/uploads/missing.webp', width: 640}]}};
   const state = await mock(page, document);
-  await page.route('**/uploads/missing.webp', route => route.fulfill({status: 404}));
   await page.goto('http://127.0.0.1:5273');
   const image = page.locator('img.content-card-image').first();
-  await expect.poll(() => image.evaluate(node => (node as HTMLImageElement).currentSrc)).toContain('/master.webp');
+  await expect(image).toHaveAttribute('src', '/uploads/master.webp');
   await expect(image).not.toHaveAttribute('srcset');
-  await expect(page.locator('img.content-card-image').last()).not.toHaveAttribute('srcset');
+  await expect(page.locator('img.content-card-image').last()).toHaveAttribute('src', '/uploads/legacy.webp');
   expect(state.requests).toContain('/uploads/master.webp');
 });
 
-test('元信息已加载但尚未播放时，点击会采用后台刚完成的播放副本', async ({page}) => {
+test('后台播放副本存在时，点击才加载播放副本', async ({page}) => {
   const document = structuredClone(defaultDocument);
   document.blocks = [{...block('video', 'clip'), videoUrl: '/uploads/original.webm'}];
+  document.media = {'/uploads/original.webm': videoPresentation};
   await mock(page, document);
   await page.goto('http://127.0.0.1:5273');
   const player = page.locator('.video-player'), element = player.locator('video');
-  await expect(element).toHaveAttribute('src', '/uploads/original.webm');
-  document.media = {'/uploads/original.webm': videoPresentation};
-  await page.clock.install();
-  await page.clock.runFor(16000);
+  await expect(element).not.toHaveAttribute('src');
   await expect(element).toHaveAttribute('poster', '/uploads/clip.poster.webp');
   await element.evaluate(node => {(node as HTMLVideoElement).loop = true;});
   await player.getByRole('button').click();

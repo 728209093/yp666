@@ -42,6 +42,14 @@ test('visitor text remains literal and visitor rich HTML is refused',()=>{
   assert.throws(()=>normalizeMessage(messageSchema.parse({type:'image',mediaUrl:'https://evil.example/file.jpg'}),false));
 });
 
+test('uploaded JPG and PNG media URLs are valid message attachments',()=>{
+  for(const extension of ['jpg','jpeg','png','avif']) {
+    const result=normalizeMessage(messageSchema.parse({type:'image',mediaUrl:`/uploads/12345678-1234-1234-1234-123456789012.${extension}`}),false);
+    assert.equal(result.mediaUrl,`/uploads/12345678-1234-1234-1234-123456789012.${extension}`);
+    assert.equal(result.type,'image');
+  }
+});
+
 test('uploaded media is bound to its uploader and persisted filename cannot be forged',async()=>{
   let query:Record<string,unknown>|undefined;
   const db={mediaUpload:{findFirst:async({where}:{where:Record<string,unknown>})=>{query=where;return where.visitorId==='owner'?{type:'image',fileName:'stored.webp'}:null;}}};

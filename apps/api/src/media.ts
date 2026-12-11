@@ -46,22 +46,19 @@ async function decodeMediaUpload(buffer:Buffer,originalName:string,limits:Upload
   if(buffer.length>maximumBytes(limits))throw new BadRequestException(uploadLimitResponse(limits,messages));
   let kind:Awaited<ReturnType<typeof fileTypeFromBuffer>>;
   try {kind=await fileTypeFromBuffer(buffer);} catch {throw new BadRequestException('文件格式无效');}
-  if(kind&&['image/jpeg','image/png','image/webp','image/avif','image/tiff'].includes(kind.mime)) {
+  if(kind&&['image/jpeg','image/png','image/webp','image/avif'].includes(kind.mime)) {
     if(buffer.length>limits.imageMaxUploadMb*1024*1024)throw new BadRequestException(uploadLimitResponse(limits,messages,'image'));
     try {
-      const image=sharp(buffer,{limitInputPixels:30_000_000,failOn:'error'});
+      const image=sharp(buffer,{limitInputPixels:30_000_000,failOn:'error',animated:true});
       const metadata=await image.metadata();
-      if(!metadata.width||!metadata.height||!['jpeg','png','webp','avif','tiff'].includes(metadata.format||''))throw new Error('unsupported');
-      // Preserve the readable width of long screenshots instead of shrinking their entire height to 2400px.
-      const tall=metadata.height/metadata.width>=3 && ![5,6,7,8].includes(metadata.orientation||1);
-      const resized=image.rotate().resize({width:tall?1600:2400,...(tall?{}:{height:2400}),fit:'inside',withoutEnlargement:true});
-      let data=await resized.clone().webp({quality:90,smartSubsample:true,effort:4}).toBuffer();
-      if(metadata.format==='png'||metadata.hasAlpha){
-        const lossless=await resized.clone().webp({lossless:true,effort:4}).toBuffer();
-        if(lossless.length<=data.length*1.5)data=lossless;
-      }
-      const output=await sharp(data).metadata();
-      return {data,type:'image' as const,extension:'webp',width:output.width!,height:output.height!};
+      if(!metadata.width||!metadata.height||!['jpeg','png','webp','avif','heif'].includes(metadata.format||''))throw new Error('unsupported');
+      // Decode every frame to validate the image, but retain the exact uploaded bytes.
+      // The pixel bound also applies to the stacked frames of animated images.
+      await image.stats();
+      const width=metadata.width,height=metadata.pageHeight||metadata.height;
+      if(width*height>30_000_000)throw new Error('too many pixels');
+      const rotated=[5,6,7,8].includes(metadata.orientation||1);
+      return {data:buffer,type:'image' as const,extension:kind.ext,width:rotated?height:width,height:rotated?width:height};
     } catch {throw new BadRequestException('图片解码失败，请换一张有效图片');}
   }
   const extension=extname(originalName).toLowerCase();

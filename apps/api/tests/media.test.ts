@@ -4,15 +4,42 @@ import sharp from 'sharp';
 import { readFile } from 'node:fs/promises';
 import { decodeUpload, maximumUploadBytes } from '../src/media.js';
 
-test('image upload is actually decoded and re-encoded without source metadata',async()=>{
-  const png=await sharp({create:{width:24,height:16,channels:3,background:'#dc2345'}}).png().toBuffer();
-  const decoded=await decodeUpload(png,'example.png');
-  assert.equal(decoded.type,'image');
-  assert.equal(decoded.extension,'webp');
-  const metadata=await sharp(decoded.data).metadata();
-  assert.equal(metadata.format,'webp');
-  assert.equal(metadata.width,24);
-  assert.equal(metadata.height,16);
+test('image uploads retain exact original bytes and detected browser-compatible formats',async()=>{
+  const input=sharp({create:{width:24,height:16,channels:4,background:{r:220,g:35,b:69,alpha:.5}}});
+  for(const [extension,source] of [
+    ['jpg',await input.clone().jpeg().toBuffer()],
+    ['png',await input.clone().png().toBuffer()],
+    ['webp',await input.clone().webp().toBuffer()],
+    ['avif',await input.clone().avif().toBuffer()],
+  ] as const){
+    // A misleading filename must not control the stored image format or file type.
+    const decoded=await decodeUpload(source,'pretend-video.mp4');
+    assert.equal(decoded.type,'image');assert.equal(decoded.extension,extension);
+    assert.strictEqual(decoded.data,source);assert.equal(decoded.width,24);assert.equal(decoded.height,16);
+  }
+});
+
+test('large original images retain EXIF orientation, original dimensions and transparency',async()=>{
+  const jpeg=await sharp({create:{width:3200,height:1800,channels:3,background:'#dc2345'}}).withMetadata({orientation:6}).jpeg().toBuffer();
+  const photo=await decodeUpload(jpeg,'photo.jpeg');
+  assert.strictEqual(photo.data,jpeg);assert.equal(photo.width,1800);assert.equal(photo.height,3200);
+  const metadata=await sharp(photo.data).metadata();
+  assert.equal(metadata.orientation,6);assert.equal(metadata.width,3200);assert.equal(metadata.height,1800);
+  assert.ok(metadata.exif?.length);
+  const png=await sharp({create:{width:3600,height:1400,channels:4,background:{r:0,g:0,b:0,alpha:0}}}).png().toBuffer();
+  const transparent=await decodeUpload(png,'transparent.png');
+  assert.strictEqual(transparent.data,png);assert.equal(transparent.width,3600);assert.equal(transparent.height,1400);
+  assert.equal((await sharp(transparent.data).stats()).isOpaque,false);
+});
+
+test('a readable image header does not bypass full decode validation',async()=>{
+  const pixels=Buffer.alloc(128*128*3);for(let i=0;i<pixels.length;i++)pixels[i]=(i*19+Math.floor(i/13))%256;
+  const png=await sharp(pixels,{raw:{width:128,height:128,channels:3}}).png().toBuffer();
+  const truncated=png.subarray(0,Math.floor(png.length*.6));
+  assert.equal((await sharp(truncated).metadata()).width,128);
+  await assert.rejects(()=>decodeUpload(truncated,'truncated.png'),/图片解码失败/);
+  const tiff=await sharp({create:{width:24,height:16,channels:3,background:'#dc2345'}}).tiff().toBuffer();
+  await assert.rejects(()=>decodeUpload(tiff,'image.tiff'),/仅支持 JPG、PNG、WebP、AVIF/);
 });
 
 test('SVG, HTML, fake videos and oversized uploads are rejected',async()=>{

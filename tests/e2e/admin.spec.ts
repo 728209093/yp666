@@ -50,8 +50,10 @@ test('后台登录、草稿发布、图片上传及人工回复', async ({ page,
     const upload = await admin.post(`${apiUrl}/admin/uploads`, {multipart:{file:{name:'test.png',mimeType:'image/png',buffer:png}}});
     expect(upload.ok(), await upload.text()).toBeTruthy();
     uploadUrl = (await upload.json()).url;
-    expect(uploadUrl).toMatch(/^\/uploads\/[\w-]+\.webp$/);
-    expect((await admin.get(`${new URL(apiUrl).origin}${uploadUrl}`)).ok()).toBeTruthy();
+    expect(uploadUrl).toMatch(/^\/uploads\/[\w-]+\.png$/);
+    const uploadedImage = await admin.get(`${new URL(apiUrl).origin}${uploadUrl}`);
+    expect(uploadedImage.ok()).toBeTruthy();
+    expect(await uploadedImage.body()).toEqual(png);
     const invalid = await admin.post(`${apiUrl}/admin/uploads`, {multipart:{file:{name:'bad.svg',mimeType:'image/svg+xml',buffer:Buffer.from('<svg onload="alert(1)"></svg>')}}});
     expect(invalid.status()).toBe(400);
     await adminPage.getByRole('button',{name:'访客咨询',exact:true}).click();

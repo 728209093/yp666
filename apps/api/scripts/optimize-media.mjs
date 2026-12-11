@@ -21,7 +21,7 @@ try{
     if(!rows.length)break;
     for(const row of rows){
       cursor=row.id;counts.examined++;
-      if(!/^\/uploads\/[a-f0-9-]{36}\.(webp|mp4|webm)$/.test(row.url)){counts.failed++;continue;}
+      if(!/^\/uploads\/[a-f0-9-]{36}\.(jpe?g|png|webp|avif|mp4|webm)$/.test(row.url)||!['image','video'].includes(row.type)){counts.failed++;continue;}
       if(await store.get(row.url)){counts.existing++;continue;}
       const path=join(uploadDirectory,row.url.slice(9));
       try{
@@ -30,7 +30,8 @@ try{
         if(apply){
           const size=row.type==='image'?await sharp(path,{limitInputPixels:30_000_000}).metadata():{width:16,height:9};
           if(!size.width||!size.height)throw new Error('Missing image dimensions');
-          const result=await store.register(row.url,row.type,{width:size.width,height:size.height});
+          const rotated=[5,6,7,8].includes(size.orientation||1),height=size.pageHeight||size.height;
+          const result=await store.register(row.url,row.type,{width:rotated?height:size.width,height:rotated?size.width:height});
           if(!result)counts.failed++;else if(row.type==='image')counts.preparedImages++;else counts.queuedVideos++;
         }
       }catch{counts.failed++;}

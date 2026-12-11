@@ -98,7 +98,7 @@ test('发布视频和聊天视频都等待点击播放', async ({page}) => {
   await expect(videos).toHaveCount(2);
   for (const video of await videos.all()) {
     await video.scrollIntoViewIfNeeded();
-    await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).readyState)).toBeGreaterThan(0);
+    await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).readyState)).toBe(0);
     expect(await video.evaluate(node => {
       const video = node as HTMLVideoElement;
       return {paused: video.paused, autoplay: video.autoplay, controls: video.controls, playsInline: video.playsInline};

@@ -37,7 +37,9 @@ async function mockWeb(page: Page, media = fixture, settings: Partial<SiteDocume
 async function expectCenter(player: Locator, controls = false) {
   await player.scrollIntoViewIfNeeded();
   const video = player.locator('video');
-  await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).readyState)).toBeGreaterThan(0);
+  const hasSource = await video.evaluate(node => (node as HTMLVideoElement).currentSrc !== '');
+  if (!controls && !hasSource) await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).readyState)).toBe(0);
+  if (controls) await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).readyState)).toBeGreaterThan(0);
   const button = player.getByRole('button');
   await expect(button).toHaveCount(1);
   await expect(button).toBeVisible();
@@ -147,8 +149,8 @@ test('竖屏视频保持完整画面，播放按钮仍在中心', async ({page})
     await expectCenter(player);
     expect(await player.locator('video').evaluate(node => {
       const video = node as HTMLVideoElement;
-      return {portrait: video.videoHeight > video.videoWidth, fit: getComputedStyle(video).objectFit};
-    })).toEqual({portrait: true, fit: 'contain'});
+      return {hasSource: video.currentSrc !== '', fit: getComputedStyle(video).objectFit};
+    })).toEqual({hasSource: false, fit: 'contain'});
   }
 });
 
@@ -163,7 +165,7 @@ test('发布视频替换来源后恢复单个播放入口且不会自动播放',
   await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).controls)).toBe(true);
   content.setPublishedSource('/uploads/centered-replacement.webm');
   await page.clock.runFor(16000);
-  await expect(video).toHaveAttribute('src', '/uploads/centered-replacement.webm');
+  await expect(video).not.toHaveAttribute('src');
   await expectCenter(player);
   await expect(player.getByRole('status')).toHaveCount(0);
 });

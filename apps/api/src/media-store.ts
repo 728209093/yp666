@@ -1,13 +1,12 @@
-import {mkdir,readFile,writeFile,rename,unlink,readdir,stat,link,lstat} from 'node:fs/promises';
+import {mkdir,readFile,writeFile,rename,unlink,readdir,stat} from 'node:fs/promises';
 import {basename,dirname,join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import sharp from 'sharp';
 import type {ChatMessage,MediaPresentation,SiteDocument} from '@yp666/shared';
 import {uploadDirectory} from './config.js';
 import {assertUploadStorage} from './media.js';
 import {optimizeVideoFile} from './video-optimizer.js';
 
-const uploadName=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.(webp|mp4|webm)$/;
+const uploadName=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.(jpe?g|png|webp|avif|mp4|webm)$/;
 type Manifest={version:1;status:'ready'|'pending'|'complete'|'failed';presentation:MediaPresentation};
 export class MediaStore {
   private readonly metadataDirectory:string;
@@ -29,6 +28,8 @@ export class MediaStore {
       const record=JSON.parse(await readFile(file,'utf8')) as Manifest;
       const p=record.presentation;
       if(record.version!==1||!p||!Number.isInteger(p.width)||!Number.isInteger(p.height)||p.width<1||p.height<1||p.width*p.height>100_000_000)return;
+      // Images always use their original URL, including uploads with old thumbnail metadata.
+      if(!/\.(mp4|webm)$/.test(name)){record.presentation={width:p.width,height:p.height};return record;}
       const base=name.slice(0,name.lastIndexOf('.'));
       const allowed=(url:string)=>url===`/uploads/${name}`||new RegExp(`^/uploads/${base}\\.(?:w(?:640|1280)\\.webp|poster\\.webp|playback\\.mp4)$`).test(url);
       if(p.posterUrl&&!allowed(p.posterUrl)||p.playbackUrl&&!allowed(p.playbackUrl)||p.sources?.some(s=>!allowed(s.url)||!Number.isInteger(s.width)||s.width<1))return;
@@ -64,40 +65,12 @@ export class MediaStore {
     try{await writeFile(temporary,JSON.stringify(record),{flag:'wx',mode:0o640});await rename(temporary,this.manifestPath(name));this.cacheValue(name,record.presentation);}
     finally{await unlink(temporary).catch(()=>{});}
   }
-  private async publishImage(name:string,data:Buffer,width:number,height:number){
-    await mkdir(this.metadataDirectory,{recursive:true,mode:0o750});
-    const temporary=join(this.metadataDirectory,randomUUID()+'.tmp'),target=join(this.directory,name);
-    try{
-      await writeFile(temporary,data,{flag:'wx',mode:0o640});
-      try{await link(temporary,target);}catch(error){
-        if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;
-        const info=await lstat(target);if(!info.isFile()||info.isSymbolicLink())throw new Error('Invalid existing image');
-        const existing=await readFile(target),metadata=await sharp(existing).metadata();
-        if(metadata.width!==width||metadata.height!==height)throw new Error('Existing image differs');
-        await sharp(existing,{failOn:'error'}).stats();
-      }
-    }finally{await unlink(temporary).catch(()=>{});}
-  }
   /** Called only after the primary file and database ownership record are committed. */
   async register(url:string,type:'image'|'video',dimensions:{width:number;height:number}):Promise<MediaPresentation|undefined>{
     const name=this.fileName(url);if(!name)return;
     const existing=await this.manifest(name);if(existing)return existing.presentation;
     const presentation:MediaPresentation={width:dimensions.width,height:dimensions.height};
     try{
-      if(type==='image'){
-        const source=await readFile(join(this.directory,name)),base=name.slice(0,-5);
-        const sources:{url:string;width:number}[]=[];
-        for(const width of [640,1280]){
-          if(dimensions.width<=width)continue;
-          const {data:thumbnail,info}=await sharp(source,{limitInputPixels:30_000_000}).resize({width,withoutEnlargement:true}).webp({quality:84,smartSubsample:true,effort:4}).toBuffer({resolveWithObject:true});
-          if(thumbnail.length>=source.length)continue;
-          const variant=`${base}.w${width}.webp`;
-          // UUID variants never change once published: safe for immutable caching.
-          await this.publishImage(variant,thumbnail,info.width,info.height);
-          sources.push({url:`/uploads/${variant}`,width});
-        }
-        if(sources.length)presentation.sources=[...sources,{url,width:dimensions.width}];
-      }
       await this.save(name,{version:1,status:type==='video'?'pending':'complete',presentation});
       if(type==='video')this.enqueue(name);
       return presentation;
