@@ -24,7 +24,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
       const message = Array.isArray(detail) ? detail[0] : detail;
       const status = error.getStatus();
       if (status === 503 && this.resilience) response.setHeader('Retry-After', String(this.resilience.retryAfterSeconds()));
-      response.status(status).json({message: safeHttpMessage(status, message)});
+      const code = typeof body === 'object' && body !== null && 'code' in body && body.code === 'UPLOAD_TOO_LARGE' ? 'UPLOAD_TOO_LARGE' : undefined;
+      // This code is emitted only by the upload policy using validated, published text.
+      const publicMessage = code && typeof message === 'string' && message.length <= 300 ? message : safeHttpMessage(status, message);
+      response.status(status).json({message: publicMessage, ...(code ? {code} : {})});
       return;
     }
     const infrastructure = isInfrastructureFailure(error);

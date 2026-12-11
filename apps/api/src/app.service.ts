@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import {
   defaultDocument,
+  uploadLimitsSchema,
   type AdminContentResponse, type BootstrapResponse, type ChatMessage, type ConversationDetail,
   type ConversationSummary, type DashboardStats, type SiteDocument, type SliderChallenge, type VisitListResponse,
 } from '@yp666/shared';
@@ -106,7 +107,7 @@ export class AppService implements OnApplicationBootstrap {
     const enabled=document.settings.verificationEnabled;
     const verified=Boolean(visitor.verifiedUntil&&visitor.verifiedUntil.getTime()>Date.now());
     return {
-      site:{brandName:document.settings.brandName,serviceNameFontSize:document.settings.serviceNameFontSize,title:document.settings.title,subtitle:document.settings.subtitle,avatarUrl:document.settings.avatarUrl,primaryColor:document.settings.primaryColor,verificationEnabled:enabled,verificationBackgroundUrl:document.settings.verificationBackgroundUrl,pageTitle:document.settings.pageTitle,faviconUrl:document.settings.faviconUrl,loadingText:document.settings.loadingText,avatarShape:document.settings.avatarShape},
+      site:{brandName:document.settings.brandName,serviceNameFontSize:document.settings.serviceNameFontSize,title:document.settings.title,subtitle:document.settings.subtitle,avatarUrl:document.settings.avatarUrl,primaryColor:document.settings.primaryColor,verificationEnabled:enabled,verificationBackgroundUrl:document.settings.verificationBackgroundUrl,pageTitle:document.settings.pageTitle,faviconUrl:document.settings.faviconUrl,loadingText:document.settings.loadingText,avatarShape:document.settings.avatarShape,entryText:document.settings.entryText,chatHintFontSize:document.settings.chatHintFontSize,fontSizes:document.settings.fontSizes},
       verificationRequired:enabled&&!verified,verified:!enabled||verified,captchaProvider,
       ...(captchaProvider==='turnstile'?{turnstileSiteKey:process.env.TURNSTILE_SITE_KEY}:{}),
     };
@@ -188,8 +189,8 @@ export class AppService implements OnApplicationBootstrap {
     const normalized=await this.messageData(input,{visitorId});
     const {published}=await this.site();
     const faq=normalized.type==='text'?published.faqs.find(item=>item.enabled&&item.question.localeCompare(normalized.content,'zh',{sensitivity:'accent'})===0):undefined;
-    const initial=published.settings.welcomeMessage.trim()||'你好，欢迎留言。';
-    const conversation=await this.db.conversation.upsert({where:{visitorId},update:{},create:{visitorId,visitorLabel:'访客-'+randomInt(1000,9999),messages:{create:{role:'assistant',content:initial}}}});
+    const initial=published.settings.welcomeMessage;
+    const conversation=await this.db.conversation.upsert({where:{visitorId},update:{},create:{visitorId,visitorLabel:'访客-'+randomInt(1000,9999),...(initial.trim()?{messages:{create:{role:'assistant',content:initial}}}:{})}});
     const now=new Date();
     await this.db.$transaction(async tx=>{
       await tx.conversation.update({where:{id:conversation.id},data:{...(faq?{}:{unreadCount:{increment:1}}),updatedAt:now}});
@@ -273,10 +274,21 @@ export class AppService implements OnApplicationBootstrap {
     return rows.reverse().map(messageShape);
   }
 
+  async uploadLimits() {
+    return (await this.uploadPolicy()).limits;
+  }
+
+  async uploadPolicy() {
+    const {published}=await this.site();
+    const {imageTooLarge,videoTooLarge}=published.settings.chatText;
+    return {limits:uploadLimitsSchema.parse(published.settings),messages:{imageTooLarge,videoTooLarge}};
+  }
+
   async upload(buffer:Buffer,originalName:string,owner:UploadOwner) {
+    const {limits,messages}=await this.uploadPolicy();
     await mkdir(uploadDirectory,{recursive:true});
     await assertUploadStorage(uploadDirectory,buffer.length);
-    const media=await decodeUpload(buffer,originalName);
+    const media=await decodeUpload(buffer,originalName,limits,messages);
     const filename=`${randomUUID()}.${media.extension}`;
     const url=`/uploads/${filename}`;
     const fileName=originalName.replace(/[\\/\u0000-\u001f\u007f]/g,'_').slice(0,160)||filename;

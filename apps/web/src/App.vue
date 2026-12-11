@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowRight, BellRing, Check, ChevronRight, CircleHelp, ExternalLink, ImagePlus, LoaderCircle, Megaphone, Plus, RefreshCw, ShieldCheck, Smile, Video, X } from 'lucide-vue-next';
 import DOMPurify from 'dompurify';
 import type { BootstrapResponse, ChatMessage, SiteDocument } from '@yp666/shared';
-import { richTextFontFamilies, richTextFontSizes } from '@yp666/shared';
+import { chatTextDefaults, chatTypographyStyle, entryTextDefaults, defaultUploadLimits, formatChatText, richTextFontFamilies, richTextFontSizes, uploadLimitsSchema } from '@yp666/shared';
 import { api, ApiError } from './api';
 import { formatChatTime, needsTimeSeparator } from './chat-time';
 import SliderVerification from './components/SliderVerification.vue';
@@ -47,12 +47,24 @@ let audio: AudioContext | undefined;
 let activeUpload: XMLHttpRequest | undefined;
 let previousFocus: HTMLElement | null = null;
 let historyRevision = 0;
+class ChatDisplayError extends Error {}
 
 const brand = computed(() => content.value?.settings.brandName || bootstrap.value?.site.brandName || '在线客服');
 const primaryColor = computed(() => content.value?.settings.primaryColor || bootstrap.value?.site.primaryColor || '#547861');
 const mustVerify = computed(() => !!bootstrap.value?.verificationRequired && !bootstrap.value?.verified);
 const pageTitle = computed(() => content.value?.settings.pageTitle || bootstrap.value?.site.pageTitle || '在线客服');
 const loadingText = computed(() => content.value?.settings.loadingText || bootstrap.value?.site.loadingText || '正在加载，请稍候…');
+const chatText = computed(() => ({...chatTextDefaults, ...content.value?.settings.chatText}));
+const entryText = computed(() => ({...entryTextDefaults, ...(content.value?.settings.entryText ?? bootstrap.value?.site.entryText)}));
+const typographyStyle = computed(() => chatTypographyStyle(content.value?.settings.fontSizes ?? bootstrap.value?.site.fontSizes, chatHintSize.value));
+const uploadLimits = computed(() => {
+  const result = uploadLimitsSchema.safeParse(content.value?.settings || {});
+  return result.success ? result.data : defaultUploadLimits;
+});
+const chatHintSize = computed(() => {
+  const size = Number(content.value?.settings.chatHintFontSize ?? bootstrap.value?.site.chatHintFontSize ?? 12);
+  return Number.isFinite(size) ? Math.min(20, Math.max(10, Math.round(size))) : 12;
+});
 const serviceNameSize = computed(() => {
   const size = Number(content.value?.settings.serviceNameFontSize ?? bootstrap.value?.site.serviceNameFontSize ?? 14);
   return Number.isFinite(size) ? Math.min(18, Math.max(12, Math.round(size))) : 14;
@@ -64,7 +76,7 @@ const faqs = computed(() => content.value?.faqs.filter(faq => faq.enabled) || []
 const visibleMessages = computed(() => messages.value.filter(message => !(message.role === 'assistant' && (!message.type || message.type === 'text') && message.content === content.value?.settings.welcomeMessage)));
 const timelineMessages = computed(() => visibleMessages.value.map((message, index, history) => ({
   message,
-  separator: needsTimeSeparator(message.createdAt, history[index - 1]?.createdAt) ? formatChatTime(message.createdAt) : '',
+  separator: needsTimeSeparator(message.createdAt, history[index - 1]?.createdAt) ? formatChatTime(message.createdAt, new Date(), chatText.value) : '',
 })));
 const announcement = computed(() => content.value?.settings.announcement || '');
 const avatarStyle = computed(() => ({borderRadius: content.value?.settings.avatarShape === 'circle' ? '50%' : content.value?.settings.avatarShape === 'square' ? '0' : '9px'}));
@@ -98,14 +110,14 @@ function richText(value: string) {
   return root.innerHTML;
 }
 function messageSummary(message: ChatMessage) {
-  if (message.type === 'image') return '客服发来了一张图片';
-  if (message.type === 'video') return '客服发来了一段视频';
+  if (message.type === 'image') return chatText.value.imageReceived;
+  if (message.type === 'video') return chatText.value.videoReceived;
   return message.type === 'richtext' ? DOMPurify.sanitize(message.content, {ALLOWED_TAGS: [], ALLOWED_ATTR: []}).slice(0, 80) : message.content.slice(0, 80);
 }
 async function initialize() {
   const started = Date.now(); loading.value = true; fatalError.value = '';
   try { bootstrap.value = await api<BootstrapResponse>('/public/bootstrap'); lastVisitCheck = Date.now(); if (!mustVerify.value) await loadRoom(); }
-  catch (error) { fatalError.value = error instanceof Error ? error.message : '页面加载失败，请重试'; }
+  catch { fatalError.value = entryText.value.loadFailed; }
   finally { await pause(Math.max(0, 650 - (Date.now() - started))); loading.value = false; }
 }
 async function loadRoom() {
@@ -121,11 +133,11 @@ async function loadRoom() {
 }
 async function verified() {
   fatalError.value = ''; if (bootstrap.value) bootstrap.value.verified = true;
-  try { await loadRoom(); } catch (error) { fatalError.value = error instanceof Error ? error.message : '加载失败，请重试'; }
+  try { await loadRoom(); } catch { fatalError.value = entryText.value.loadFailed; }
 }
 function expireSession() {
   if (bootstrap.value) { bootstrap.value.verified = false; bootstrap.value.verificationRequired = true; }
-  content.value = null; fatalError.value = '访问验证已过期，重新验证后可继续对话。'; showAttachments.value = false; showEmoji.value = false;
+  fatalError.value = chatText.value.sessionExpired; content.value = null; showAttachments.value = false; showEmoji.value = false;
 }
 function nearBottom() { return !scroller.value || scroller.value.scrollHeight - scroller.value.scrollTop - scroller.value.clientHeight < 160; }
 function clearUnread() { unread.value = 0; replyToast.value = ''; }
@@ -152,11 +164,11 @@ function playNotification() {
 function notifyReplies(incoming: ChatMessage[]) {
   if (!incoming.length) return;
   const latest = incoming.at(-1)!;
-  liveNotice.value = `收到客服回复：${messageSummary(latest)}`; replyToast.value = messageSummary(latest);
+  liveNotice.value = `${chatText.value.newReply}：${messageSummary(latest)}`; replyToast.value = messageSummary(latest);
   if (document.hidden || !nearBottom()) unread.value += incoming.length;
   if (toastTimer) clearTimeout(toastTimer); toastTimer = setTimeout(() => replyToast.value = '', 7000); playNotification();
   if (document.hidden && notificationPermission.value === 'granted') {
-    try { const notification = new Notification('客服有新回复', {body: messageSummary(latest), tag: 'yp666-reply'}); notification.onclick = () => { window.focus(); scrollBottom(); notification.close(); }; } catch { /* Page hint is the fallback. */ }
+    try { const notification = new Notification(chatText.value.notificationTitle, {body: messageSummary(latest), tag: 'yp666-reply'}); notification.onclick = () => { window.focus(); scrollBottom(); notification.close(); }; } catch { /* Page hint is the fallback. */ }
   }
 }
 async function applyHistory(history: ChatMessage[], notify = true) {
@@ -167,15 +179,23 @@ async function applyHistory(history: ChatMessage[], notify = true) {
 }
 async function send(value = text.value) {
   const message = value.trim(); if (!message || sending.value || !content.value) return;
-  if (message.length > 4000) { sendError.value = '每条消息最多 4000 个字符'; return; }
+  if (message.length > 4000) { sendError.value = formatChatText(chatText.value.messageTooLong, {count: 4000}); return; }
   sending.value = true; sendError.value = ''; showEmoji.value = false; showAttachments.value = false;
   try {
     await applyHistory(await api<ChatMessage[]>('/visitor/messages', {method: 'POST', body: JSON.stringify({type: 'text', content: message})}));
     if (text.value.trim() === message) text.value = '';
-    showHelp.value = false; liveNotice.value = '消息已发送'; await nextTick(); resizeComposer(); scrollBottom();
+    showHelp.value = false; liveNotice.value = chatText.value.messageSent; await nextTick(); resizeComposer(); scrollBottom();
   } catch (error) { handleSendError(error); } finally { sending.value = false; }
 }
-function handleSendError(error: unknown) { if (error instanceof ApiError && error.status === 403) expireSession(); else sendError.value = error instanceof Error ? error.message : '发送失败，请重试'; }
+function handleSendError(error: unknown, fallback = chatText.value.sendFailed) {
+  if (error instanceof ApiError) {
+    if (error.status === 401 || error.status === 403) { expireSession(); return; }
+    if (error.status === 0) sendError.value = chatText.value.networkError;
+    else if (error.status === 429) sendError.value = chatText.value.rateLimited;
+    else if (error.status === 503 && error.serverMessage) sendError.value = chatText.value.serviceBusy;
+    else sendError.value = fallback;
+  } else sendError.value = error instanceof ChatDisplayError ? error.message : fallback;
+}
 function onComposerKeydown(event: KeyboardEvent) { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !composing.value && window.matchMedia('(pointer: fine)').matches) { event.preventDefault(); void send(); } }
 async function insertEmoji(emoji: string) {
   const start = composer.value?.selectionStart ?? text.value.length; const end = composer.value?.selectionEnd ?? start;
@@ -186,21 +206,28 @@ function uploadFile(file: File) {
   return new Promise<{url: string; type: 'image' | 'video'; fileName: string}>((resolve, reject) => {
     const xhr = new XMLHttpRequest(); activeUpload = xhr; xhr.open('POST', '/api/visitor/uploads'); xhr.withCredentials = true; xhr.timeout = 180000;
     xhr.upload.onprogress = event => { if (event.lengthComputable) uploadProgress.value = Math.min(99, Math.round(event.loaded / event.total * 100)); };
-    xhr.onload = () => { let result; try { result = JSON.parse(xhr.responseText); } catch { reject(new Error('上传失败，请重试')); return; } if (xhr.status >= 200 && xhr.status < 300) resolve(result); else reject(new ApiError(xhr.status, result.message || '上传失败，请重试')); };
-    xhr.onerror = () => reject(new Error('网络连接中断，请重试')); xhr.ontimeout = () => reject(new Error('上传超时，请重试')); xhr.onabort = () => reject(new Error('上传已取消'));
+    xhr.onload = () => {
+      let result; try { result = JSON.parse(xhr.responseText); } catch { reject(new ApiError(xhr.status, chatText.value.uploadFailed, false)); return; }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(result);
+      else if (result?.code === 'UPLOAD_TOO_LARGE' && typeof result.message === 'string') reject(new ChatDisplayError(result.message));
+      else if (xhr.status === 400 || xhr.status === 415 || xhr.status === 422) reject(new ChatDisplayError(chatText.value.invalidMedia));
+      else reject(new ApiError(xhr.status, chatText.value.uploadFailed));
+    };
+    xhr.onerror = () => reject(new ChatDisplayError(chatText.value.networkError)); xhr.ontimeout = () => reject(new ChatDisplayError(chatText.value.uploadTimeout)); xhr.onabort = () => reject(new ChatDisplayError(chatText.value.uploadCanceled));
     const form = new FormData(); form.append('file', file); xhr.send(form);
   });
 }
 async function selectFile(event: Event, expectedType: 'image' | 'video') {
   const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ''; if (!file || sending.value) return;
-  if (!file.type.startsWith(expectedType + '/')) { sendError.value = `请选择${expectedType === 'image' ? '图片' : '视频'}文件`; return; }
-  if (file.size > (expectedType === 'image' ? 5 : 25) * 1024 * 1024) { sendError.value = expectedType === 'image' ? '图片最大支持 5 MB' : '视频最大支持 25 MB'; return; }
+  if (!file.type.startsWith(expectedType + '/')) { sendError.value = expectedType === 'image' ? chatText.value.imageTypeError : chatText.value.videoTypeError; return; }
+  const maximumMb = expectedType === 'image' ? uploadLimits.value.imageMaxUploadMb : uploadLimits.value.videoMaxUploadMb;
+  if (file.size > maximumMb * 1024 * 1024) { sendError.value = formatChatText(expectedType === 'image' ? chatText.value.imageTooLarge : chatText.value.videoTooLarge, {size: maximumMb}); return; }
   sending.value = true; uploadProgress.value = 0; sendError.value = ''; showAttachments.value = false;
   try {
     const media = await uploadFile(file); uploadProgress.value = 100;
     await applyHistory(await api<ChatMessage[]>('/visitor/messages', {method: 'POST', body: JSON.stringify({type: media.type, mediaUrl: media.url, fileName: media.fileName, content: ''})}));
-    liveNotice.value = `${expectedType === 'image' ? '图片' : '视频'}已发送`; scrollBottom();
-  } catch (error) { handleSendError(error); } finally { sending.value = false; uploadProgress.value = null; activeUpload = undefined; }
+    liveNotice.value = expectedType === 'image' ? chatText.value.imageSent : chatText.value.videoSent; scrollBottom();
+  } catch (error) { handleSendError(error, chatText.value.uploadFailed); } finally { sending.value = false; uploadProgress.value = null; activeUpload = undefined; }
 }
 async function refreshMessages() {
   if (disposed || loading.value || entering.value || pollInFlight) return; pollInFlight = true;
@@ -225,7 +252,7 @@ function trapDialogKeys(event: KeyboardEvent) {
   if (!first || !last) { event.preventDefault(); return; }
   if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
 }
-watch([pageTitle, unread], () => { document.title = `${unread.value ? `（${unread.value}条新消息）` : ''}${pageTitle.value}`; }, {immediate: true});
+watch([pageTitle, unread, chatText], () => { document.title = `${unread.value ? `（${formatChatText(chatText.value.unreadReplies, {count: unread.value})}）` : ''}${pageTitle.value}`; }, {immediate: true});
 watch(faviconUrl, (url, _previous, onCleanup) => {
   let active = true;
   function applyIcon(href: string) {
@@ -255,15 +282,15 @@ onBeforeUnmount(() => { disposed = true; if (poll) clearInterval(poll); if (toas
 </script>
 
 <template>
-  <div class="site-shell" :class="{ 'room-active': !!content && !mustVerify }" :style="{ '--primary': primaryColor, '--service-name-size': `${serviceNameSize}px`, ...(content && !mustVerify ? chatBackground : gateBackground) }">
-    <main v-if="!loading && !bootstrap" class="connection-error"><ShieldCheck :size="38" /><h1>暂时无法连接</h1><p>{{ fatalError }}</p><button class="primary-button" @click="initialize">重新连接 <RefreshCw :size="17" /></button></main>
+  <div class="site-shell" :class="{ 'room-active': !!content && !mustVerify }" :style="{ '--primary': primaryColor, '--service-name-size': `${serviceNameSize}px`, '--chat-hint-size': `${chatHintSize}px`, ...typographyStyle, ...(content && !mustVerify ? chatBackground : gateBackground) }">
+    <main v-if="!loading && !bootstrap" class="connection-error"><ShieldCheck :size="38" /><h1>{{ entryText.connectionTitle }}</h1><p>{{ fatalError }}</p><button class="primary-button" @click="initialize">{{ entryText.reconnect }} <RefreshCw :size="17" /></button></main>
     <main v-else-if="!loading && (mustVerify || !content)" class="verification-screen" :style="gateBackground">
       <section class="verification-dialog" role="dialog" aria-modal="true" aria-labelledby="verification-title">
-        <div class="verification-title"><ShieldCheck :size="24" /><div><h1 id="verification-title">安全验证</h1><p>完成验证后进入聊天</p></div></div>
+        <div class="verification-title"><ShieldCheck :size="24" /><div><h1 id="verification-title">{{ entryText.verificationTitle }}</h1><p>{{ entryText.verificationSubtitle }}</p></div></div>
         <p v-if="fatalError" class="gate-inline-error" role="alert">{{ fatalError }}</p>
-        <TurnstileVerification v-if="bootstrap?.captchaProvider === 'turnstile' && bootstrap.turnstileSiteKey" :site-key="bootstrap.turnstileSiteKey" @verified="verified" />
-        <SliderVerification v-else-if="mustVerify" @verified="verified" />
-        <button v-else class="primary-button verification-enter" @click="verified">进入聊天 <ArrowRight :size="17" /></button>
+        <TurnstileVerification v-if="bootstrap?.captchaProvider === 'turnstile' && bootstrap.turnstileSiteKey" :site-key="bootstrap.turnstileSiteKey" :texts="entryText" @verified="verified" />
+        <SliderVerification v-else-if="mustVerify" :texts="entryText" @verified="verified" />
+        <button v-else class="primary-button verification-enter" @click="verified">{{ entryText.enterChat }} <ArrowRight :size="17" /></button>
       </section>
     </main>
     <main v-else-if="content && !mustVerify" class="room-layout">
@@ -271,39 +298,40 @@ onBeforeUnmount(() => { disposed = true; if (poll) clearInterval(poll); if (toas
         <div v-if="announcement" class="room-topline">
           <div v-if="announcement" class="announcement" :style="{ '--announcement-duration': `${content.settings.announcementSpeed || 24}s` }"><Megaphone :size="18" /><div class="announcement-window" tabindex="0" :aria-label="announcement"><div class="announcement-track" aria-hidden="true"><span>{{ announcement }}</span><span>{{ announcement }}</span></div></div></div>
         </div>
-        <button v-if="replyToast" class="reply-toast" type="button" @click="scrollBottom()"><BellRing :size="17" /><span><strong>客服有新回复</strong>{{ replyToast }}</span><ArrowDown :size="17" /></button>
+        <button v-if="replyToast" class="reply-toast" type="button" @click="scrollBottom()"><BellRing :size="17" /><span><strong>{{ chatText.newReply }}</strong>{{ replyToast }}</span><ArrowDown :size="17" /></button>
         <div ref="scroller" class="chat-scroll" tabindex="0" aria-label="对话内容" @scroll="onScroll">
-          <div v-if="content.settings.welcomeMessage" class="message-group assistant-message"><img class="message-avatar" :style="avatarStyle" :src="content.settings.avatarUrl || '/assets/avatar.svg'" alt="客服头像" @error="imageFallback" /><div class="message-main"><span class="message-author">{{ brand }} · 服务助手</span><div class="message-bubble welcome-bubble"><p>{{ content.settings.welcomeMessage }}</p></div></div></div>
+          <div v-if="content.settings.welcomeMessage" class="message-group assistant-message"><img class="message-avatar" :style="avatarStyle" :src="content.settings.avatarUrl || '/assets/avatar.svg'" alt="客服头像" @error="imageFallback" /><div class="message-main"><span class="message-author">{{ brand }} · {{ chatText.assistantName }}</span><div class="message-bubble welcome-bubble"><p>{{ content.settings.welcomeMessage }}</p></div></div></div>
           <div v-for="block in blocks" :key="block.id" class="message-group assistant-message content-message">
             <div class="message-avatar-spacer"></div>
             <article class="content-card" :class="`content-card-${block.type}`">
-              <button v-if="block.type === 'image' && safeAsset(block.imageUrl)" class="content-image-button" type="button" :aria-label="`查看大图：${block.title || '服务介绍图片'}`" @click="imagePreview = {url: block.imageUrl, title: block.title || '服务介绍图片'}"><img class="content-card-image" :src="block.imageUrl" :alt="block.title || '服务介绍图片'" loading="lazy" /></button>
-              <VideoPlayer v-else-if="block.type === 'video' && safeAsset(block.videoUrl)" class="content-card-video" :src="block.videoUrl" :label="block.title || '服务介绍视频'"/>
+              <button v-if="block.type === 'image' && safeAsset(block.imageUrl)" class="content-image-button" type="button" :aria-label="`查看大图：${block.title || chatText.contentImageName}`" @click="imagePreview = {url: block.imageUrl, title: block.title || chatText.contentImageName}"><img class="content-card-image" :src="block.imageUrl" :alt="block.title || chatText.contentImageName" loading="lazy" /></button>
+              <VideoPlayer v-else-if="block.type === 'video' && safeAsset(block.videoUrl)" class="content-card-video" :src="block.videoUrl" :label="block.title || chatText.contentVideoName" :error-text="chatText.videoPlaybackError"/>
               <div v-if="block.title || block.content || block.type === 'link'" class="content-card-copy">
                 <h3 v-if="block.title">{{ block.title }}</h3>
                 <div v-if="block.content && block.contentFormat === 'richtext'" class="rich-message content-richtext" v-html="richText(block.content)"></div>
                 <p v-else-if="block.content">{{ block.content }}</p>
-                <a v-if="block.type === 'link' && safeLink(block.url)" :href="safeLink(block.url)" target="_blank" rel="noopener noreferrer" class="content-link">{{ block.buttonText || '了解更多' }}<ExternalLink :size="15" /></a>
+                <a v-if="block.type === 'link' && safeLink(block.url)" :href="safeLink(block.url)" target="_blank" rel="noopener noreferrer" class="content-link">{{ block.buttonText || chatText.learnMore }}<ExternalLink :size="15" /></a>
               </div>
             </article>
           </div>
-          <div v-if="faqs.length" class="faq-section"><div class="faq-heading"><CircleHelp :size="14" /><span>常见问题</span></div><div class="faq-list"><button v-for="faq in faqs" :key="faq.id" class="faq-chip" type="button" :disabled="sending" @click="send(faq.question)">{{ faq.question }}<ChevronRight :size="14" /></button></div></div>
+          <div v-if="faqs.length" class="faq-section"><div class="faq-heading"><CircleHelp :size="14" /><span>{{ chatText.faqTitle }}</span></div><div class="faq-list"><button v-for="faq in faqs" :key="faq.id" class="faq-chip" type="button" :disabled="sending" @click="send(faq.question)">{{ faq.question }}<ChevronRight :size="14" /></button></div></div>
+          <p v-else class="faq-empty-hint">{{ chatText.helpEmpty }}</p>
           <template v-for="{message, separator} in timelineMessages" :key="message.id">
           <div v-if="separator" class="date-divider message-time-divider"><span></span><time :datetime="message.createdAt">{{ separator }}</time><span></span></div>
           <div class="message-group" :class="message.role === 'visitor' ? 'visitor-message' : 'assistant-message'">
             <img v-if="message.role !== 'visitor'" class="message-avatar" :style="avatarStyle" :src="content.settings.avatarUrl || '/assets/avatar.svg'" alt="客服头像" @error="imageFallback" />
-            <div class="message-main"><span class="message-author">{{ message.role === 'visitor' ? '你' : `${brand} · ${message.role === 'admin' ? '客服回复' : '服务助手'}` }}</span><div class="message-bubble" :class="{'media-bubble': message.type === 'image' || message.type === 'video'}"><button v-if="message.type === 'image' && safeAsset(message.mediaUrl)" class="message-image-button" type="button" aria-label="查看消息大图" @click="imagePreview = {url: message.mediaUrl!, title: message.fileName || '消息图片'}"><img class="message-image" :src="message.mediaUrl" :alt="message.fileName || '消息图片'" loading="lazy" @load="onMediaLoaded" /></button><VideoPlayer v-else-if="message.type === 'video' && safeAsset(message.mediaUrl)" class="message-video" :src="message.mediaUrl!" @loadedmetadata="onMediaLoaded" :label="message.fileName || '消息视频'"/><div v-else-if="message.type === 'richtext' && message.role !== 'visitor'" class="rich-message" v-html="richText(message.content)"></div><p v-else>{{ message.content }}</p></div><span v-if="message.role === 'visitor'" class="message-sent"><Check :size="11" /> 已发送</span></div>
+            <div class="message-main"><span class="message-author">{{ message.role === 'visitor' ? chatText.visitorName : `${brand} · ${message.role === 'admin' ? chatText.adminName : chatText.assistantName}` }}</span><div class="message-bubble" :class="{'media-bubble': message.type === 'image' || message.type === 'video'}"><button v-if="message.type === 'image' && safeAsset(message.mediaUrl)" class="message-image-button" type="button" aria-label="查看消息大图" @click="imagePreview = {url: message.mediaUrl!, title: message.fileName || chatText.messageImageName}"><img class="message-image" :src="message.mediaUrl" :alt="message.fileName || chatText.messageImageName" loading="lazy" @load="onMediaLoaded" /></button><VideoPlayer v-else-if="message.type === 'video' && safeAsset(message.mediaUrl)" class="message-video" :src="message.mediaUrl!" @loadedmetadata="onMediaLoaded" :label="message.fileName || chatText.messageVideoName" :error-text="chatText.videoPlaybackError"/><div v-else-if="message.type === 'richtext' && message.role !== 'visitor'" class="rich-message" v-html="richText(message.content)"></div><p v-else>{{ message.content }}</p></div><span v-if="message.role === 'visitor'" class="message-sent"><Check :size="11" /> {{ chatText.sent }}</span></div>
           </div>
           </template>
-          <div v-if="sending" class="sending-indicator"><span></span><span></span><span></span><span class="sr-only">正在发送消息</span></div><div class="chat-scroll-end"></div>
+          <div v-if="sending" class="sending-indicator"><span></span><span></span><span></span><span class="sr-only">{{ chatText.sending }}</span></div><div class="chat-scroll-end"></div>
         </div>
-        <button v-if="showScrollBottom || unread" class="scroll-bottom" type="button" @click="scrollBottom()"><ArrowDown :size="16" />{{ unread ? `${unread} 条新回复` : '回到最新消息' }}</button>
+        <button v-if="showScrollBottom || unread" class="scroll-bottom" type="button" @click="scrollBottom()"><ArrowDown :size="16" />{{ unread ? formatChatText(chatText.unreadReplies, {count: unread}) : chatText.latestMessage }}</button>
         <footer class="composer-area">
           <div v-if="sendError" class="send-error" role="alert">{{ sendError }}<button type="button" class="icon-button" aria-label="关闭错误提示" @click="sendError = ''"><X :size="15" /></button></div>
-          <div v-if="uploadProgress !== null" class="upload-progress" role="status"><LoaderCircle :size="15" class="spinning" /><span>{{ uploadProgress === 100 ? '正在发送…' : `正在上传 ${uploadProgress}%` }}</span><progress :value="uploadProgress" max="100"></progress></div>
-          <div v-if="showEmoji" class="emoji-panel"><div class="panel-heading"><span>选择表情</span><button class="icon-button" type="button" aria-label="关闭表情" @click="showEmoji = false"><X :size="17" /></button></div><div class="emoji-grid"><button v-for="emoji in emojis" :key="emoji" type="button" :aria-label="`插入表情 ${emoji}`" @click="insertEmoji(emoji)">{{ emoji }}</button></div></div>
-          <div v-if="showAttachments" class="attachment-panel"><button type="button" :disabled="sending" @click="imageInput?.click()"><ImagePlus :size="24" /><strong>发送图片</strong><small>JPG / PNG / WebP · 5 MB</small></button><button type="button" :disabled="sending" @click="videoInput?.click()"><Video :size="24" /><strong>发送视频</strong><small>MP4 / WebM · 25 MB</small></button></div>
-          <form class="composer-form" @submit.prevent="send()"><textarea ref="composer" v-model="text" rows="1" maxlength="4000" :placeholder="content.settings.contactHint || '输入消息…'" aria-label="咨询消息" @input="resizeComposer" @keydown="onComposerKeydown" @compositionstart="composing = true" @compositionend="composing = false"></textarea><button v-if="text.trim()" class="text-send-button" type="submit" :disabled="sending" aria-label="发送消息"><LoaderCircle v-if="sending" :size="20" class="spinning" /><ArrowRight v-else :size="20" /></button><button class="composer-icon emoji-toggle" type="button" aria-label="选择表情" :aria-expanded="showEmoji" @click="showEmoji = !showEmoji; showAttachments = false"><Smile :size="24" /></button><button class="composer-icon attachment-toggle" type="button" aria-label="发送图片或视频" :disabled="sending" :aria-expanded="showAttachments" @click="showAttachments = !showAttachments; showEmoji = false"><Plus :size="27" :class="{'plus-open': showAttachments}" /></button></form>
+          <div v-if="uploadProgress !== null" class="upload-progress" role="status"><LoaderCircle :size="15" class="spinning" /><span>{{ uploadProgress === 100 ? chatText.sending : formatChatText(chatText.uploading, {progress: uploadProgress}) }}</span><progress :value="uploadProgress" max="100"></progress></div>
+          <div v-if="showEmoji" class="emoji-panel"><div class="panel-heading"><span>{{ chatText.emojiTitle }}</span><button class="icon-button" type="button" aria-label="关闭表情" @click="showEmoji = false"><X :size="17" /></button></div><div class="emoji-grid"><button v-for="emoji in emojis" :key="emoji" type="button" :aria-label="`插入表情 ${emoji}`" @click="insertEmoji(emoji)">{{ emoji }}</button></div></div>
+          <div v-if="showAttachments" class="attachment-panel"><button type="button" :disabled="sending" @click="imageInput?.click()"><ImagePlus :size="24" /><strong>{{ content.settings.chatImageLabel || '发送图片' }}</strong><small>{{ formatChatText(chatText.imageHint, {size: uploadLimits.imageMaxUploadMb}) }}</small></button><button type="button" :disabled="sending" @click="videoInput?.click()"><Video :size="24" /><strong>{{ content.settings.chatVideoLabel || '发送视频' }}</strong><small>{{ formatChatText(chatText.videoHint, {size: uploadLimits.videoMaxUploadMb}) }}</small></button></div>
+          <form class="composer-form" @submit.prevent="send()"><textarea ref="composer" v-model="text" rows="1" maxlength="4000" :placeholder="content.settings.contactHint" aria-label="咨询消息" @input="resizeComposer" @keydown="onComposerKeydown" @compositionstart="composing = true" @compositionend="composing = false"></textarea><button v-if="text.trim()" class="text-send-button" type="submit" :disabled="sending" aria-label="发送消息"><LoaderCircle v-if="sending" :size="20" class="spinning" /><ArrowRight v-else :size="20" /></button><button class="composer-icon emoji-toggle" type="button" :aria-label="chatText.emojiTitle" :aria-expanded="showEmoji" @click="showEmoji = !showEmoji; showAttachments = false"><Smile :size="24" /></button><button class="composer-icon attachment-toggle" type="button" aria-label="发送图片或视频" :disabled="sending" :aria-expanded="showAttachments" @click="showAttachments = !showAttachments; showEmoji = false"><Plus :size="27" :class="{'plus-open': showAttachments}" /></button></form>
           <input ref="imageInput" class="sr-only" type="file" accept="image/jpeg,image/png,image/webp,image/avif" aria-label="上传聊天图片" @change="selectFile($event, 'image')" /><input ref="videoInput" class="sr-only" type="file" accept="video/mp4,video/webm" aria-label="上传聊天视频" @change="selectFile($event, 'video')" />
         </footer>
       </section>
@@ -311,6 +339,6 @@ onBeforeUnmount(() => { disposed = true; if (poll) clearInterval(poll); if (toas
     <div v-if="loading || entering" class="loading-screen" role="status" aria-live="polite"><LoaderCircle class="spinning" :size="46" /><p>{{ loadingText }}</p><span class="loading-dots"><i></i><i></i><i></i></span></div>
     <div class="sr-only" aria-live="polite">{{ liveNotice }}</div>
     <div v-if="imagePreview" class="image-lightbox" @click.self="imagePreview = null"><section ref="dialog" class="lightbox-content" role="dialog" aria-modal="true" aria-label="图片大图预览"><button class="lightbox-close" type="button" aria-label="关闭大图" @click="imagePreview = null"><X :size="27" /></button><img :src="imagePreview.url" :alt="imagePreview.title" /><p>{{ imagePreview.title }}</p></section></div>
-    <div v-else-if="showHelp" class="dialog-backdrop" @click.self="showHelp = false"><section ref="dialog" class="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title"><div class="dialog-heading"><h2 id="help-title">常见问题</h2><button class="icon-button" type="button" aria-label="关闭帮助" @click="showHelp = false"><X :size="22" /></button></div><button v-for="faq in faqs" :key="faq.id" class="help-question" type="button" :disabled="sending" @click="send(faq.question)">{{ faq.question }}<ChevronRight :size="17" /></button><p v-if="!faqs.length">请在聊天窗口中留言，客服回复会自动显示。</p></section></div>
+    <div v-else-if="showHelp" class="dialog-backdrop" @click.self="showHelp = false"><section ref="dialog" class="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title"><div class="dialog-heading"><h2 id="help-title">{{ chatText.faqTitle }}</h2><button class="icon-button" type="button" aria-label="关闭帮助" @click="showHelp = false"><X :size="22" /></button></div><button v-for="faq in faqs" :key="faq.id" class="help-question" type="button" :disabled="sending" @click="send(faq.question)">{{ faq.question }}<ChevronRight :size="17" /></button><p v-if="!faqs.length">{{ chatText.helpEmpty }}</p></section></div>
   </div>
 </template>

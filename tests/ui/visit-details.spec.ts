@@ -18,6 +18,7 @@ async function mockAdmin(page: Page, visits: (route: Route, url: URL) => Promise
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/admin/auth/me') await route.fulfill({json: {username: 'admin'}});
+    else if (url.pathname === '/api/admin/uploads/limits') await route.fulfill({json: defaultDocument.settings});
     else if (url.pathname === '/api/admin/content') await route.fulfill({json: {draft: defaultDocument, published: defaultDocument, publishedAt: createdAt}});
     else if (url.pathname === '/api/admin/dashboard') await route.fulfill({json: {visitsToday: 3, verifiedToday: 1, totalConversations: 0, unreadConversations: 0, recentVisits: [{date: '2026-11-26', visits: 3, verified: 1}]}});
     else if (url.pathname === '/api/admin/visits') await visits(route, url);

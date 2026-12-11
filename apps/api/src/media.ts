@@ -1,15 +1,26 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, readFile, rm, statfs, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, statfs, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { fileTypeFromBuffer } from 'file-type';
 import sharp from 'sharp';
 import { CapacityGate } from './capacity.js';
+import {chatTextDefaults, defaultUploadLimits, formatChatText, uploadLimitsSchema, type ChatText, type UploadLimits} from '@yp666/shared';
 
 const execute=promisify(execFile);
-export const maximumUploadBytes=25*1024*1024;
+export const maximumUploadBytes=maximumBytes(defaultUploadLimits);
+export function maximumBytes(limits:UploadLimits) {return Math.max(limits.imageMaxUploadMb,limits.videoMaxUploadMb)*1024*1024;}
+export type UploadLimitMessages=Pick<ChatText,'imageTooLarge'|'videoTooLarge'>;
+export function uploadLimitMessage(limits:UploadLimits,messages:UploadLimitMessages=chatTextDefaults,kind?:'image'|'video') {
+  const image=formatChatText(messages.imageTooLarge,{size:limits.imageMaxUploadMb});
+  const video=formatChatText(messages.videoTooLarge,{size:limits.videoMaxUploadMb});
+  return kind==='image'?image:kind==='video'?video:`${image}；${video}`;
+}
+export function uploadLimitResponse(limits:UploadLimits,messages:UploadLimitMessages=chatTextDefaults,kind?:'image'|'video') {
+  return {code:'UPLOAD_TOO_LARGE',message:uploadLimitMessage(limits,messages,kind)};
+}
 const processing=new CapacityGate(2,2);
 export const minimumUploadFreeBytes=1024n*1024n*1024n;
 type StorageStats={bavail:bigint;bsize:bigint};
@@ -23,19 +34,20 @@ export async function assertUploadStorage(directory:string,incomingBytes:number,
   }
 }
 
-export async function decodeUpload(buffer:Buffer,originalName:string) {
+export async function decodeUpload(buffer:Buffer,originalName:string,limits:UploadLimits=defaultUploadLimits,messages:UploadLimitMessages=chatTextDefaults) {
   const release=processing.acquire([]);
   if(!release)throw new ServiceUnavailableException('媒体处理任务较多，请稍后重试');
-  try{return await decodeMediaUpload(buffer,originalName);}
+  try{return await decodeMediaUpload(buffer,originalName,uploadLimitsSchema.parse(limits),messages);}
   finally{release();}
 }
 
-async function decodeMediaUpload(buffer:Buffer,originalName:string) {
-  if(!buffer?.length||buffer.length>maximumUploadBytes)throw new BadRequestException('文件大小上限为 25 MB');
+async function decodeMediaUpload(buffer:Buffer,originalName:string,limits:UploadLimits,messages:UploadLimitMessages) {
+  if(!buffer?.length)throw new BadRequestException('请选择非空的图片或视频文件');
+  if(buffer.length>maximumBytes(limits))throw new BadRequestException(uploadLimitResponse(limits,messages));
   let kind:Awaited<ReturnType<typeof fileTypeFromBuffer>>;
   try {kind=await fileTypeFromBuffer(buffer);} catch {throw new BadRequestException('文件格式无效');}
   if(kind&&['image/jpeg','image/png','image/webp','image/avif','image/tiff'].includes(kind.mime)) {
-    if(buffer.length>5*1024*1024)throw new BadRequestException('图片大小上限为 5 MB');
+    if(buffer.length>limits.imageMaxUploadMb*1024*1024)throw new BadRequestException(uploadLimitResponse(limits,messages,'image'));
     try {
       const image=sharp(buffer,{limitInputPixels:30_000_000,failOn:'error'});
       const metadata=await image.metadata();
@@ -46,6 +58,7 @@ async function decodeMediaUpload(buffer:Buffer,originalName:string) {
   }
   const extension=extname(originalName).toLowerCase();
   if(!kind||!((kind.mime==='video/mp4'&&extension==='.mp4')||(kind.mime==='video/webm'&&extension==='.webm')))throw new BadRequestException('仅支持 JPG、PNG、WebP、AVIF 图片和 MP4、WebM 视频');
+  if(buffer.length>limits.videoMaxUploadMb*1024*1024)throw new BadRequestException(uploadLimitResponse(limits,messages,'video'));
   const taskDirectory=await mkdtemp(join(tmpdir(),'yp666-media-'));
   try {
     const path=join(taskDirectory,'input'+extension);
@@ -63,6 +76,6 @@ async function decodeMediaUpload(buffer:Buffer,originalName:string) {
     if(!video?.width||!video.height||video.width>7680||video.height>4320||!metadata.format?.format_name||!Number.isFinite(Number(video.nb_read_frames))||Number(video.nb_read_frames)<1)throw new BadRequestException('视频内容无效或分辨率过高');
     if(extension==='.mp4'&&!['h264','hevc','av1','vp9'].includes(video.codec_name||''))throw new BadRequestException('MP4 视频编码不受支持，请使用 H.264 编码');
     if(extension==='.webm'&&!['vp8','vp9','av1'].includes(video.codec_name||''))throw new BadRequestException('WebM 视频编码不受支持');
-    return {data:await readFile(path),type:'video' as const,extension:extension.slice(1)};
+    return {data:buffer,type:'video' as const,extension:extension.slice(1)};
   } finally {await rm(taskDirectory,{recursive:true,force:true});}
 }

@@ -8,7 +8,7 @@ const portraitFixture = readFileSync(resolve('tests/fixtures/portrait-video.webm
 const createdAt = '2026-11-26T04:00:00Z';
 const videoMessage: ChatMessage = {id: 'video', role: 'admin', type: 'video', content: '', mediaUrl: '/uploads/centered.webm', fileName: '聊天视频', createdAt};
 
-async function mockWeb(page: Page, media = fixture) {
+async function mockWeb(page: Page, media = fixture, settings: Partial<SiteDocument['settings']> = {}) {
   const document = structuredClone(defaultDocument);
   document.settings.verificationEnabled = false;
   document.settings.welcomeMessage = '';
@@ -17,6 +17,7 @@ async function mockWeb(page: Page, media = fixture) {
     content: '', imageUrl: '', contentFormat: 'plain', buttonText: '', url: '', enabled: true, sortOrder: 0,
   }] as SiteDocument['blocks'];
   document.faqs = [];
+  Object.assign(document.settings, settings);
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/public/bootstrap') await route.fulfill({json: {site: document.settings, verificationRequired: false, verified: true, captchaProvider: 'local'}});
@@ -94,6 +95,7 @@ test('后台聊天视频显示居中播放按钮并等待点击', async ({page})
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/admin/auth/me') await route.fulfill({json: {username: 'admin'}});
+    else if (path === '/api/admin/uploads/limits') await route.fulfill({json: defaultDocument.settings});
     else if (path === '/api/admin/content') await route.fulfill({json: {draft: defaultDocument, published: defaultDocument, publishedAt: createdAt}});
     else if (path === '/api/admin/conversations') await route.fulfill({json: [conversation]});
     else if (path === '/api/admin/conversations/one') await route.fulfill({json: {conversation, messages: [videoMessage]}});
@@ -164,4 +166,26 @@ test('发布视频替换来源后恢复单个播放入口且不会自动播放',
   await expect(video).toHaveAttribute('src', '/uploads/centered-replacement.webm');
   await expectCenter(player);
   await expect(player.getByRole('status')).toHaveCount(0);
+});
+
+test('窄屏视频的大字号长错误提示可完整滚动阅读', async ({page}) => {
+  await page.setViewportSize({width: 320, height: 844});
+  const message = '视频暂时无法播放请稍后重试'.repeat(9);
+  await mockWeb(page, fixture, {chatHintFontSize: 20, chatText: {...defaultDocument.settings.chatText, videoPlaybackError: message}});
+  const player = page.locator('.message-video');
+  await player.locator('video').evaluate(node => {
+    (node as HTMLVideoElement).play = () => Promise.reject(new DOMException('Playback blocked', 'NotAllowedError'));
+  });
+  await player.getByRole('button').click();
+  const error = player.getByRole('status');
+  await expect(error).toHaveText(message);
+  await expect(error).toHaveCSS('font-size', '20px');
+  await expect(error).toHaveAttribute('tabindex', '0');
+  expect(await error.evaluate(node => {
+    const text = node.getBoundingClientRect(), player = node.parentElement!.getBoundingClientRect();
+    return text.top >= player.top && text.bottom <= player.bottom && node.scrollHeight > node.clientHeight;
+  })).toBe(true);
+  await error.focus();
+  await error.press('End');
+  await expect.poll(() => error.evaluate(node => Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop))).toBeLessThanOrEqual(1);
 });

@@ -6,6 +6,24 @@ import {cleanRichText} from '../src/chat-content.js';
 import {AppService} from '../src/app.service.js';
 import type {DatabaseService} from '../src/database.service.js';
 
+test('legacy documents receive upload defaults while configured limits enforce supported integer ranges',()=>{
+  const legacy=JSON.parse(JSON.stringify(defaultDocument));
+  delete legacy.settings.imageMaxUploadMb;delete legacy.settings.videoMaxUploadMb;
+  const normalized=normalizeSiteDocument(legacy);
+  assert.equal(normalized.settings.imageMaxUploadMb,5);
+  assert.equal(normalized.settings.videoMaxUploadMb,50);
+  for(const [field,maximum] of [['imageMaxUploadMb',20],['videoMaxUploadMb',200]] as const){
+    for(const value of [1,maximum]){
+      const document=structuredClone(defaultDocument);document.settings[field]=value;
+      assert.equal(normalizeSiteDocument(document).settings[field],value);
+    }
+    for(const value of [0,-1,1.5,maximum+1,Infinity]){
+      const document=structuredClone(defaultDocument);document.settings[field]=value;
+      assert.throws(()=>normalizeSiteDocument(document));
+    }
+  }
+});
+
 test('legacy content remains literal and new document formatting is explicitly marked', () => {
   const source = JSON.parse(JSON.stringify(defaultDocument));
   delete source.blocks[0].contentFormat;
@@ -72,6 +90,37 @@ test('customer service name size accepts only integers from 12 to 18 pixels', ()
   for (const size of [11, 19, 14.5, '16', null]) {
     source.settings.serviceNameFontSize = size;
     assert.throws(() => normalizeSiteDocument(source));
+  }
+});
+
+test('legacy chat settings receive attachment button labels without changing existing content', () => {
+  const source = JSON.parse(JSON.stringify(defaultDocument));
+  delete source.settings.chatImageLabel;
+  delete source.settings.chatVideoLabel;
+  const normalized = normalizeSiteDocument(source);
+  assert.equal(normalized.settings.chatImageLabel, '发送图片');
+  assert.equal(normalized.settings.chatVideoLabel, '发送视频');
+  assert.equal(normalized.settings.contactHint, source.settings.contactHint);
+  assert.deepEqual(normalized.blocks, source.blocks);
+  assert.deepEqual(normalized.faqs, source.faqs);
+});
+
+test('custom attachment button labels are preserved and reject blank or oversized text', () => {
+  const source = structuredClone(defaultDocument);
+  source.settings.chatImageLabel = '  上传照片  ';
+  source.settings.chatVideoLabel = '分享视频';
+  const normalized = normalizeSiteDocument(source);
+  assert.equal(normalized.settings.chatImageLabel, '上传照片');
+  assert.equal(normalized.settings.chatVideoLabel, '分享视频');
+  for (const field of ['chatImageLabel', 'chatVideoLabel'] as const) {
+    for (const label of ['', '   ', '字'.repeat(21)]) {
+      const invalid = structuredClone(defaultDocument);
+      invalid.settings[field] = label;
+      assert.throws(() => normalizeSiteDocument(invalid));
+    }
+    const boundary = structuredClone(defaultDocument);
+    boundary.settings[field] = '字'.repeat(20);
+    assert.equal(normalizeSiteDocument(boundary).settings[field], boundary.settings[field]);
   }
 });
 

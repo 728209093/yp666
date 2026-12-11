@@ -1,15 +1,19 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {Readable} from 'node:stream';
 import 'reflect-metadata';
 import {type CallHandler,type ExecutionContext,HttpException} from '@nestjs/common';
-import {INTERCEPTORS_METADATA} from '@nestjs/common/constants.js';
+import {GUARDS_METADATA,INTERCEPTORS_METADATA} from '@nestjs/common/constants.js';
 import {lastValueFrom,of,Subject,throwError} from 'rxjs';
 import type {Request,Response} from 'express';
 import {CapacityGate} from '../src/capacity.js';
 import {AuthCapacityInterceptor,UploadCapacityInterceptor} from '../src/request-capacity.js';
-import {AdminController,AuthController,PublicController} from '../src/app.controller.js';
+import {AdminController,AdminGuard,AuthController,PublicController} from '../src/app.controller.js';
 import {requestRatePolicy,securityMiddleware,WindowLimiter} from '../src/security.js';
 import {assertUploadStorage,minimumUploadFreeBytes} from '../src/media.js';
+import {defaultDocument} from '@yp666/shared';
+import {AppService} from '../src/app.service.js';
+import type {DatabaseService} from '../src/database.service.js';
 
 test('rate-limit storage stays bounded without resetting another active client limit',()=>{
   const limiter=new WindowLimiter(2);
@@ -61,7 +65,7 @@ test('capacity rejects excess work without a queue and releases slots exactly on
 });
 
 test('uploads reserve disk headroom and storage failures never expose filesystem paths',async()=>{
-  const bytes=25*1024*1024;
+  const bytes=50*1024*1024;
   const privatePath='/private/server/upload-directory';
   await assertUploadStorage(privatePath,bytes,async()=>({bavail:minimumUploadFreeBytes+BigInt(bytes),bsize:1n}));
   await assert.rejects(()=>assertUploadStorage(privatePath,bytes,async()=>({bavail:minimumUploadFreeBytes+BigInt(bytes)-1n,bsize:1n})),error=>{
@@ -124,4 +128,46 @@ test('authentication CPU work is bounded and synchronous handler errors release 
   assert.throws(()=>interceptor.intercept(same.value,{handle:()=>of(true)}),error=>error instanceof HttpException&&error.getStatus()===429);
   first.unsubscribe();second.unsubscribe();
   assert.equal(await lastValueFrom(interceptor.intercept(same.value,{handle:()=>of(true)})),true);
+});
+
+test('visitor and admin multipart uploads enforce published limits, accept boundaries and ignore drafts',async()=>{
+  const header=Buffer.from('--upload-boundary\r\nContent-Disposition: form-data; name="file"; filename="clip.webm"\r\nContent-Type: video/webm\r\n\r\n');
+  const footer=Buffer.from('\r\n--upload-boundary--\r\n');
+  for(const controller of [PublicController,AdminController]){
+    const Interceptor=Reflect.getMetadata(INTERCEPTORS_METADATA,controller.prototype.upload)[1];
+    const published=structuredClone(defaultDocument),draft=structuredClone(defaultDocument);
+    const app=new AppService({site:{findUnique:async()=>({draft,published})}} as unknown as DatabaseService);
+    const interceptor=new Interceptor(app);
+    for(const megabytes of [50,2,80]){
+    published.settings.imageMaxUploadMb=1;
+    published.settings.videoMaxUploadMb=megabytes;
+    published.settings.chatText.videoTooLarge='发布的作品限制为 {size} MB';
+    draft.settings.videoMaxUploadMb=200;
+    draft.settings.chatText.videoTooLarge='未发布的提示 {size} MB';
+    assert.equal((await app.uploadLimits()).videoMaxUploadMb,megabytes);
+    for(const size of [megabytes*1024*1024,megabytes*1024*1024+1]){
+      const request=Readable.from((function*(){
+        yield header;
+        const chunk=Buffer.alloc(64*1024);
+        for(let remaining=size;remaining>0;remaining-=chunk.length)yield chunk.subarray(0,Math.min(remaining,chunk.length));
+        yield footer;
+      })()) as Readable & {headers:Record<string,string>;file?:Express.Multer.File};
+      request.headers={'content-type':'multipart/form-data; boundary=upload-boundary','content-length':String(header.length+size+footer.length)};
+      const context={switchToHttp:()=>({getRequest:()=>request,getResponse:()=>({})})} as unknown as ExecutionContext;
+      const upload=async()=>lastValueFrom(await interceptor.intercept(context,{handle:()=>of(request.file?.size)}));
+      if(size===megabytes*1024*1024)assert.equal(await upload(),size);
+      else await assert.rejects(upload,error=>error instanceof HttpException&&error.getStatus()===413&&error.message===`发布的作品限制为 ${megabytes} MB`&&(error.getResponse() as {code?:string}).code==='UPLOAD_TOO_LARGE');
+    }
+    }
+  }
+});
+
+test('admin upload limits endpoint reports only published values and remains behind the admin guard',async()=>{
+  const published=structuredClone(defaultDocument),draft=structuredClone(defaultDocument);
+  published.settings.imageMaxUploadMb=8;published.settings.videoMaxUploadMb=90;
+  draft.settings.imageMaxUploadMb=20;draft.settings.videoMaxUploadMb=200;
+  const app=new AppService({site:{findUnique:async()=>({draft,published})}} as unknown as DatabaseService);
+  const controller=new AdminController(app);
+  assert.deepEqual(await controller.uploadLimits(),{imageMaxUploadMb:8,videoMaxUploadMb:90});
+  assert.ok(Reflect.getMetadata(GUARDS_METADATA,AdminController).includes(AdminGuard));
 });

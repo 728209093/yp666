@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ArrowRight, Check, LoaderCircle, RefreshCw, ShieldCheck } from 'lucide-vue-next';
-import type { SliderChallenge, VerificationResponse } from '@yp666/shared';
-import { api } from '../api';
+import { entryTextDefaults, type EntryText, type SliderChallenge, type VerificationResponse } from '@yp666/shared';
+import { api, ApiError } from '../api';
 
+const props = defineProps<{texts?: Partial<EntryText>}>();
+const texts = computed(() => ({...entryTextDefaults, ...props.texts}));
 const emit = defineEmits<{ verified: [] }>();
 const challenge = ref<SliderChallenge | null>(null);
 const loading = ref(true);
 const submitting = ref(false);
-const error = ref('');
+const error = ref<keyof EntryText | ''>('');
 const success = ref(false);
 const position = ref(0);
 const dragging = ref(false);
@@ -36,6 +38,7 @@ async function refresh() {
   if (submitting.value) return;
   loading.value = true;
   error.value = '';
+  challenge.value = null;
   position.value = 0;
   dragStartedAt.value = 0;
   success.value = false;
@@ -44,7 +47,7 @@ async function refresh() {
     challengeStartedAt = Date.now();
     await nextTick();
     if (track.value) trackWidth.value = track.value.clientWidth;
-  } catch (e) { error.value = e instanceof Error ? e.message : '验证图片加载失败'; }
+  } catch { error.value = 'challengeLoadFailed'; }
   finally { loading.value = false; }
 }
 
@@ -87,11 +90,11 @@ async function verify() {
     success.value = true;
     successTimer = setTimeout(() => emit('verified'), 550);
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '没有对齐，再试一次吧';
+    error.value = e instanceof ApiError && (e.status === 0 || e.status >= 500) ? 'serviceUnavailable' : 'verificationFailed';
     position.value = 0;
     // Challenges are single-use; the user can explicitly refresh without losing the error message.
     try { challenge.value = await api<SliderChallenge>('/verification/challenge'); challengeStartedAt = Date.now(); dragStartedAt.value = 0; }
-    catch { /* The visible refresh action remains available. */ }
+    catch { challenge.value = null; /* The visible refresh action remains available. */ }
   } finally { submitting.value = false; }
 }
 
@@ -119,32 +122,32 @@ onBeforeUnmount(() => { observer?.disconnect(); if (successTimer) clearTimeout(s
 
 <template>
   <div class="slider-verification">
-    <div class="puzzle-heading"><span>拼合这一小片风景</span><button class="icon-button" type="button" aria-label="刷新验证图片" :disabled="loading || submitting" @click="refresh"><RefreshCw :size="16" :class="{ spinning: loading }" /></button></div>
+    <div class="puzzle-heading"><span>{{ texts.sliderTitle }}</span><button class="icon-button" type="button" :aria-label="texts.refreshChallenge" :disabled="loading || submitting" @click="refresh"><RefreshCw :size="16" :class="{ spinning: loading }" /></button></div>
     <div class="puzzle-scene" :class="{ 'puzzle-success': success }" :style="{ aspectRatio: challenge ? `${challenge.width}/${challenge.height}` : '320/180' }">
       <template v-if="challenge && !loading">
-        <img class="puzzle-background" :src="challenge.background" alt="将拼图片移动到风景图中的缺口处" draggable="false" />
-        <img class="puzzle-piece" :src="challenge.piece" :style="pieceStyle" alt="可移动的拼图片" draggable="false" />
+        <img class="puzzle-background" :src="challenge.background" :alt="texts.sliderInstruction" draggable="false" />
+        <img class="puzzle-piece" :src="challenge.piece" :style="pieceStyle" alt="" draggable="false" />
       </template>
-      <div v-if="loading" class="puzzle-overlay"><LoaderCircle class="spinning" :size="25" /><span>正在准备风景…</span></div>
-      <div v-if="success" class="puzzle-overlay puzzle-done"><ShieldCheck :size="34" /><span>验证通过，即将为你开启</span></div>
-      <span v-if="!loading && !success" class="puzzle-caption">A LITTLE MOMENT OF CALM</span>
+      <div v-if="loading" class="puzzle-overlay"><LoaderCircle class="spinning" :size="25" /><span>{{ texts.sliderPreparing }}</span></div>
+      <div v-if="success" class="puzzle-overlay puzzle-done"><ShieldCheck :size="34" /><span>{{ texts.sliderSuccess }}</span></div>
+      <span v-if="!loading && !success" class="puzzle-caption" tabindex="0">{{ texts.sliderCaption }}</span>
     </div>
     <div ref="track" class="slider-track" :class="{ dragging, success, disabled: loading || submitting }">
       <div class="slider-fill" :style="{ width: fillWidth }"></div>
-      <span class="slider-instruction">{{ success ? '验证成功' : submitting ? '正在验证…' : '向右滑动，拼合完整风景' }}</span>
+      <span class="slider-instruction">{{ success ? texts.sliderSuccessShort : submitting ? texts.verifying : texts.sliderInstruction }}</span>
       <button
         class="slider-handle"
         :style="{ left: handleLeft }"
         type="button"
         role="slider"
-        aria-label="拖动拼图滑块，方向键可微调，回车提交"
+        :aria-label="texts.sliderHelp"
         :aria-valuemin="0"
         :aria-valuemax="maxPosition"
         :aria-valuenow="Math.round(position)"
-        :disabled="loading || submitting || success"
+        :disabled="loading || submitting || success || !challenge"
         @pointerdown="begin" @pointermove="move" @pointerup="end" @pointercancel="cancel" @keydown="keyboard"
       ><Check v-if="success" :size="20" /><LoaderCircle v-else-if="submitting" class="spinning" :size="20" /><ArrowRight v-else :size="21" /></button>
     </div>
-    <p class="verification-feedback" :class="{ error: !!error }" role="status">{{ error || '松开滑块即可验证，键盘用户可用方向键调整后按回车。' }}</p>
+    <p class="verification-feedback" :class="{ error: !!error }" role="status">{{ error ? texts[error] : texts.sliderHelp }}</p>
   </div>
 </template>

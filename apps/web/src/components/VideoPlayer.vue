@@ -2,31 +2,31 @@
 import {ref, watch} from 'vue';
 import {Play} from 'lucide-vue-next';
 
-const props = defineProps<{src: string; label?: string}>();
+const props = withDefaults(defineProps<{src: string; label?: string; errorText?: string}>(), {errorText: '视频暂时无法播放，请重试'});
 const emit = defineEmits<{(event: 'loadedmetadata', value: Event): void}>();
 const video = ref<HTMLVideoElement>();
 const playing = ref(false);
 const hasStarted = ref(false);
-const playbackError = ref('');
+const playbackError = ref(false);
 
 watch(() => props.src, () => {
   playing.value = false;
   hasStarted.value = false;
-  playbackError.value = '';
+  playbackError.value = false;
 });
 
 async function play() {
   const player = video.value;
   if (!player) return;
   const source = props.src;
-  playbackError.value = '';
+  playbackError.value = false;
   try {
     if (player.ended) player.currentTime = 0;
     await player.play();
   } catch {
     if (source === props.src) {
       playing.value = false;
-      playbackError.value = '视频暂时无法播放，请重试';
+      playbackError.value = true;
     }
   }
 }
@@ -35,13 +35,13 @@ async function play() {
 <template>
   <div class="video-player">
     <video ref="video" :src="src" :aria-label="label || '视频'" :controls="hasStarted" playsinline preload="metadata"
-      @play="hasStarted = true; playing = true; playbackError = ''" @pause="playing = false" @ended="playing = false"
+      @play="hasStarted = true; playing = true; playbackError = false" @pause="playing = false" @ended="playing = false"
       @emptied="hasStarted = false; playing = false" @error="playing = false"
       @loadedmetadata="emit('loadedmetadata', $event)"></video>
     <button v-if="!playing" class="video-play-button" type="button" :aria-label="`播放${label || '视频'}`" @click="play">
       <Play :size="27" :stroke-width="1.8" fill="currentColor" aria-hidden="true"/>
     </button>
-    <span v-if="playbackError" class="video-play-error" role="status">{{ playbackError }}</span>
+    <span v-if="playbackError" class="video-play-error" role="status" tabindex="0">{{ errorText }}</span>
   </div>
 </template>
 
@@ -54,6 +54,6 @@ async function play() {
 .video-play-button:hover{background:#21392deb}
 .video-play-button:focus-visible{outline:3px solid #fff;outline-offset:4px}
 .video-play-button>svg{margin-left:3px;flex-shrink:0}
-.video-play-error{position:absolute;left:8px;right:8px;bottom:40px;text-align:center;font-size:12px;line-height:1.5;color:#fff;background:#14231bde;border-radius:4px;padding:4px;pointer-events:none}
+.video-play-error{position:absolute;left:8px;right:8px;bottom:40px;max-height:calc(100% - 48px);overflow:auto;text-align:center;font-size:var(--chat-hint-size,12px);line-height:1.5;color:#fff;background:#14231bde;border-radius:4px;padding:4px;overflow-wrap:anywhere}
 @media(max-width:680px){.video-play-button{width:52px;height:52px}}
 </style>

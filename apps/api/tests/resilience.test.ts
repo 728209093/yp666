@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {HttpException} from '@nestjs/common';
 import type {Request,Response} from 'express';
 import {CircuitBreaker,isInfrastructureFailure,RequestConcurrencyMiddleware,safeHttpMessage} from '../src/resilience.js';
@@ -25,13 +26,42 @@ test('business validation and authorization failures never trip infrastructure c
   assert.equal(safeHttpMessage(400,'参数不正确'),'参数不正确');
 });
 
-test('concurrency middleware rejects without queueing and releases on finish or close',()=>{
-  const middleware=new RequestConcurrencyMiddleware(1);let next=0;let releaseFinish!:()=>void;let releaseClose!:()=>void;
-  const response=()=>{const handlers=new Map<string,()=>void>();return {setHeader(){},status(){return this;},json(){return this;},once(name:string,fn:()=>void){handlers.set(name,fn);if(name==='finish')releaseFinish=fn;else releaseClose=fn;}} as unknown as Response;};
-  const request={path:'/api/messages',url:'/api/messages'} as unknown as Request;
-  middleware.use(request,response(),()=>{next+=1;});
-  const denied=response();middleware.use(request,denied,()=>{next+=1;});
-  assert.equal(next,1);assert.equal(middleware.current,1);
-  releaseFinish();releaseClose();assert.equal(middleware.current,0);
-  middleware.use(request,response(),()=>{next+=1;});assert.equal(next,2);releaseClose();assert.equal(middleware.current,0);
+test('concurrency middleware caps work at 250, keeps liveness available and releases each request once',()=>{
+  const middleware=new RequestConcurrencyMiddleware();let next=0;
+  const response=()=>Object.assign(new EventEmitter(),{
+    headers:{} as Record<string,string>,statusCode:200,body:undefined as unknown,
+    setHeader(name:string,value:string){this.headers[name]=value;},
+    status(code:number){this.statusCode=code;return this;},
+    json(body:unknown){this.body=body;return this;},
+  });
+  const request={path:'/api/messages',url:'/api/messages'} as Request;
+  const admitted=Array.from({length:250},()=>response());
+  for(const item of admitted)middleware.use(request,item as unknown as Response,()=>{next+=1;});
+  assert.equal(next,250);assert.equal(middleware.current,250);
+
+  const denied=response();
+  middleware.use(request,denied as unknown as Response,()=>{next+=1;});
+  assert.equal(next,250);assert.equal(middleware.current,250);
+  assert.equal(denied.statusCode,429);assert.equal(denied.headers['Retry-After'],'2');
+  assert.deepEqual(denied.body,{message:'请求较多，请稍后重试'});
+
+  const live=response();
+  middleware.use({path:'/api/live',url:'/api/live'} as Request,live as unknown as Response,()=>{next+=1;});
+  assert.equal(next,251);assert.equal(middleware.current,250);
+  live.emit('finish');live.emit('close');assert.equal(middleware.current,250);
+
+  admitted[0]!.emit('finish');admitted[0]!.emit('close');
+  assert.equal(middleware.current,249);
+  const replacement=response();
+  middleware.use(request,replacement as unknown as Response,()=>{next+=1;});
+  assert.equal(next,252);assert.equal(middleware.current,250);
+  for(const item of admitted.slice(1)){item.emit('close');item.emit('finish');}
+  replacement.emit('close');replacement.emit('finish');
+  assert.equal(middleware.current,0);
+
+  const failure=new Error('handler failed');
+  const failed=response();
+  assert.throws(()=>middleware.use(request,failed as unknown as Response,()=>{throw failure;}),error=>error===failure);
+  failed.emit('finish');failed.emit('close');
+  assert.equal(middleware.current,0);
 });

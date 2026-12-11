@@ -1,5 +1,5 @@
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public serverMessage = true) {
     super(message);
     this.name = 'ApiError';
   }
@@ -19,7 +19,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const message = Array.isArray(body?.message) ? body.message.join('；') : body?.message;
-    throw new ApiError(response.status, typeof message === 'string' ? message : '操作未完成，请稍后重试。');
+    throw new ApiError(response.status, typeof message === 'string' ? message : '操作未完成，请稍后重试。', typeof message === 'string');
   }
+  if (body === null) throw new ApiError(response.status, '操作未完成，请稍后重试。', false);
   return body as T;
 }

@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {chatTextDefaults, chatTextSchema, defaultUploadLimits, uploadLimitsSchema} from './chat-settings.js';
+export * from './chat-settings.js';
+import {entryTextDefaults, entryTextSchema} from './entry-settings.js';
+export * from './entry-settings.js';
+import {chatFontSizeDefaults, chatFontSizesSchema} from './typography-settings.js';
+export * from './typography-settings.js';
 
 export const richTextFontSizes = [12, 14, 16, 18, 20, 24, 28, 32, 36] as const;
 export const richTextFontFamilies = ['Arial', 'Georgia', 'Times New Roman', 'Microsoft YaHei', 'sans-serif', 'serif'] as const;
@@ -27,6 +33,13 @@ export const settingsSchema = z.object({
   verificationEnabled: z.boolean(),
   verificationTtlMinutes: z.number().int().min(5).max(1440),
   contactHint: z.string().max(160),
+  chatImageLabel: z.string().trim().min(1).max(20).default('发送图片'),
+  chatVideoLabel: z.string().trim().min(1).max(20).default('发送视频'),
+  chatHintFontSize: z.number().int().min(10).max(20).default(12),
+  chatText: chatTextSchema.default(() => ({...chatTextDefaults})),
+  entryText: entryTextSchema.default(() => ({...entryTextDefaults})),
+  fontSizes: chatFontSizesSchema.default(() => ({...chatFontSizeDefaults})),
+  ...uploadLimitsSchema.shape,
 });
 export const blockSchema = z.object({
   id: z.string().min(1).max(80),
@@ -55,7 +68,7 @@ export type ContentBlock = z.infer<typeof blockSchema>;
 export type FaqItem = z.infer<typeof faqSchema>;
 export type SiteDocument = z.infer<typeof siteDocumentSchema>;
 export interface BootstrapResponse {
-  site: Pick<SiteSettings, 'brandName' | 'serviceNameFontSize' | 'title' | 'subtitle' | 'avatarUrl' | 'primaryColor' | 'verificationEnabled' | 'verificationBackgroundUrl' | 'pageTitle' | 'faviconUrl' | 'loadingText' | 'avatarShape'>;
+  site: Pick<SiteSettings, 'brandName' | 'serviceNameFontSize' | 'title' | 'subtitle' | 'avatarUrl' | 'primaryColor' | 'verificationEnabled' | 'verificationBackgroundUrl' | 'pageTitle' | 'faviconUrl' | 'loadingText' | 'avatarShape' | 'entryText' | 'chatHintFontSize' | 'fontSizes'>;
   verificationRequired: boolean;
   verified: boolean;
   captchaProvider: 'local' | 'slider' | 'turnstile';
@@ -95,6 +108,10 @@ export const defaultDocument: SiteDocument = {
     introTitle: '很高兴，在这里遇见你', introText: '把想了解的事，慢慢说给我们听。\n服务介绍、使用帮助，或只是一个小小的疑问，我们都在这里。',
     welcomeMessage: '你好，欢迎来到青屿 🌿\n我是你的服务助手。你可以先看看下面的介绍，也可以直接留言，我们会认真回复。', verificationEnabled: true, verificationTtlMinutes: 60,
     contactHint: '发送你的问题，开启一段轻松的对话',
+    chatImageLabel: '发送图片', chatVideoLabel: '发送视频',
+    chatHintFontSize: 12, chatText: {...chatTextDefaults}, ...defaultUploadLimits,
+    entryText: {...entryTextDefaults},
+    fontSizes: {...chatFontSizeDefaults},
   },
   blocks: [
     {id: 'welcome', type: 'text', title: '从一个简单的问候开始', content: '我们相信，好的服务始于倾听。\n在这里了解最新资讯、查看服务介绍，或者直接把问题留给我们。', contentFormat: 'plain', imageUrl: '', videoUrl: '', buttonText: '', url: '', enabled: true, sortOrder: 0},

@@ -4,7 +4,7 @@ import {defaultDocument, type ConversationSummary} from '../../packages/shared/s
 const clip = {name: 'clip.webm', mimeType: 'video/webm', buffer: Buffer.from('mock-upload-video')};
 const summary: ConversationSummary = {id: 'progress-chat', visitorLabel: '进度测试访客', lastMessage: '你好', unreadCount: 0, createdAt: '2026-11-26T00:00:00Z', updatedAt: '2026-11-26T00:00:00Z'};
 
-async function setup(page: Page, onSend?: (route: Route) => Promise<void>) {
+async function setup(page: Page, onSend?: (route: Route) => Promise<void>, limits = {imageMaxUploadMb: 5, videoMaxUploadMb: 50}) {
   // Control browser upload events independently of the server response. Every
   // non-upload API call is still routed, so these tests never reach a database.
   await page.addInitScript(() => {
@@ -33,6 +33,7 @@ async function setup(page: Page, onSend?: (route: Route) => Promise<void>) {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/admin/auth/me') await route.fulfill({json: {username: 'admin'}});
+    else if (path === '/api/admin/uploads/limits') await route.fulfill({json: limits});
     else if (path === '/api/admin/content') await route.fulfill({json: {draft: defaultDocument, published: defaultDocument, publishedAt: null}});
     else if (path === '/api/admin/conversations') await route.fulfill({json: [summary]});
     else if (path === '/api/admin/conversations/progress-chat') await route.fulfill({json: {conversation: summary, messages: []}});
@@ -42,7 +43,7 @@ async function setup(page: Page, onSend?: (route: Route) => Promise<void>) {
       throw new Error(`Unexpected API request: ${path}`);
     }
   });
-  await page.route('**/uploads/**', route => route.fulfill({status: 404, body: ''}));
+  await page.route(url => url.pathname.startsWith('/uploads/'), route => route.fulfill({status: 404, body: ''}));
   await page.route('**/uploads/progress-video.webm', route => route.fulfill({contentType: 'video/webm', body: Buffer.alloc(0)}));
 }
 
@@ -164,4 +165,121 @@ test('离开内容编辑页会中断尚未完成的视频上传', async ({page})
   await progress(page, 25);
   await page.getByRole('button', {name: '访客咨询', exact: true}).click();
   await expect.poll(() => page.evaluate(() => (window as any).__uploads[0].aborted)).toBe(true);
+});
+
+test('后台视频上传刷新已发布大小限制，超限拦截后可按新限制重试', async ({page}) => {
+  const limits = {imageMaxUploadMb: 1, videoMaxUploadMb: 1};
+  await setup(page, undefined, limits);
+  await page.goto('/#content');
+  await page.getByRole('button', {name: '视频', exact: true}).click();
+  const input = page.getByLabel('上传内容视频', {exact: true});
+  await expect(page.locator('.video-input .field-hint')).toContainText('最大 1 MB');
+  const file = {...clip, buffer: Buffer.alloc(1024 * 1024 + 1)};
+  await input.setInputFiles(file);
+  await expect(page.getByRole('alert')).toContainText('视频大小不能超过 1 MB');
+  await uploadCount(page, 0);
+  limits.videoMaxUploadMb = 2;
+  await input.setInputFiles(file);
+  await uploadCount(page, 1);
+  await expect(page.locator('.video-input .field-hint')).toContainText('最大 2 MB');
+  await respond(page);
+  await expect(page.getByLabel('视频 URL', {exact: true})).toHaveValue('/uploads/progress-video.webm');
+});
+
+test('上传限制读取失败不会发送文件，恢复后允许重新选择上传', async ({page}) => {
+  await setup(page);
+  let unavailable = true;
+  await page.route('**/api/admin/uploads/limits', async route => {
+    if (unavailable) await route.fulfill({status: 503, json: {message: '暂时不可用'}});
+    else await route.fulfill({json: {imageMaxUploadMb: 5, videoMaxUploadMb: 50}});
+  });
+  await page.goto('/#content');
+  await page.getByRole('button', {name: '视频', exact: true}).click();
+  const input = page.getByLabel('上传内容视频', {exact: true});
+  await input.setInputFiles(clip);
+  await expect(page.getByRole('alert')).toContainText('无法读取上传限制');
+  await uploadCount(page, 0);
+  unavailable = false;
+  await input.setInputFiles(clip);
+  await uploadCount(page, 1);
+  await respond(page);
+  await expect(page.getByLabel('视频 URL', {exact: true})).toHaveValue('/uploads/progress-video.webm');
+});
+
+for (const staleStatus of [200, 503]) {
+  test(`发布后的上传限制不被较早请求覆盖（旧响应 ${staleStatus}）`, async ({page}) => {
+    await setup(page);
+    const document = structuredClone(defaultDocument);
+    let saved = document;
+    let published = structuredClone(document);
+    await page.route('**/api/admin/content', async route => {
+      if (route.request().method() === 'PUT') saved = route.request().postDataJSON().document;
+      await route.fulfill({json: {draft: saved, published, publishedAt: null}});
+    });
+    await page.route('**/api/admin/content/publish', async route => {
+      published = structuredClone(saved);
+      await route.fulfill({json: {draft: saved, published, publishedAt: '2026-12-11T04:00:00Z'}});
+    });
+    await page.route('**/api/admin/uploads/limits', route => route.fulfill({json: published.settings}));
+    // Model a response already in flight that arrives even after its signal is aborted.
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch;
+      let delay = true;
+      window.fetch = (input, init) => {
+        if (delay && String(input) === '/api/admin/uploads/limits') {
+          delay = false;
+          return new Promise<Response>(resolve => {(window as any).__resolveOldLimits = resolve;});
+        }
+        return originalFetch(input, init);
+      };
+    });
+    await page.goto('/#settings');
+    await expect.poll(() => page.evaluate(() => Boolean((window as any).__resolveOldLimits))).toBe(true);
+    const imageSize = page.getByRole('spinbutton', {name: '图片大小上限（MB）', exact: true});
+    await imageSize.fill('2');
+    await imageSize.blur();
+    await page.getByRole('button', {name: '发布到前台', exact: true}).click();
+    await page.getByRole('button', {name: '确认发布', exact: true}).click();
+    await expect.poll(() => published.settings.imageMaxUploadMb).toBe(2);
+    const hint = page.locator('.image-input .field-hint').first();
+    await expect(hint).toContainText('最大 2 MB');
+    await page.evaluate(status => (window as any).__resolveOldLimits(new Response(JSON.stringify({imageMaxUploadMb: 5, videoMaxUploadMb: 50}), {status, headers: {'content-type': 'application/json'}})), staleStatus);
+    await expect(hint).toContainText('最大 2 MB');
+    await expect(hint).not.toContainText('无法读取');
+  });
+}
+
+test('缺少 AbortSignal.timeout 时仍能读取限制并上传', async ({page}) => {
+  await setup(page);
+  await page.addInitScript(() => Object.defineProperty(AbortSignal, 'timeout', {value: undefined, configurable: true}));
+  await chooseContentVideo(page);
+  await respond(page);
+  await expect(page.getByLabel('视频 URL', {exact: true})).toHaveValue('/uploads/progress-video.webm');
+});
+
+test('取消等待上传限制后可立即重新读取并上传', async ({page}) => {
+  await setup(page);
+  await page.goto('/#content');
+  await page.getByRole('button', {name: '视频', exact: true}).click();
+  await expect(page.locator('.video-input .field-hint')).toContainText('最大 50 MB');
+  let first: Route | undefined;
+  let requests = 0;
+  await page.route('**/api/admin/uploads/limits', async route => {
+    requests++;
+    if (requests === 1) first = route;
+    else await route.fulfill({json: {imageMaxUploadMb: 5, videoMaxUploadMb: 50}});
+  });
+  const input = page.getByLabel('上传内容视频', {exact: true});
+  await input.setInputFiles(clip);
+  await expect.poll(() => Boolean(first)).toBe(true);
+  await page.getByRole('button', {name: '取消上传', exact: true}).click();
+  await expect(page.getByRole('progressbar')).toHaveCount(0);
+  await uploadCount(page, 0);
+  await input.setInputFiles(clip);
+  await uploadCount(page, 1);
+  expect(requests).toBe(2);
+  await first!.fulfill({status: 503, json: {message: 'old response'}}).catch(() => {});
+  await expect(page.locator('.video-input .field-hint')).toContainText('最大 50 MB');
+  await respond(page);
+  await expect(page.getByLabel('视频 URL', {exact: true})).toHaveValue('/uploads/progress-video.webm');
 });

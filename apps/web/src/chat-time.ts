@@ -1,3 +1,5 @@
+import {chatTextDefaults, formatChatText, type ChatText} from '@yp666/shared';
+
 const shanghaiDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
 });
@@ -10,17 +12,18 @@ function dateParts(date: Date) {
   return Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
 }
 
-export function formatChatTime(value: string, now = new Date()): string {
+export function formatChatTime(value: string, now = new Date(), texts: Partial<ChatText> = {}): string {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime()) || !Number.isFinite(now.getTime())) return '';
   const day = dateParts(date);
   const current = dateParts(now);
   const clock = shanghaiTime.format(date);
-  if (day.year === current.year && day.month === current.month && day.day === current.day) return clock;
+  const copy = {...chatTextDefaults, ...texts};
+  const values = {time: clock, year: Number(day.year), month: Number(day.month), day: Number(day.day)};
+  if (day.year === current.year && day.month === current.month && day.day === current.day) return formatChatText(copy.dateToday, values);
   const yesterday = dateParts(new Date(now.getTime() - 24 * 60 * 60 * 1000));
-  if (day.year === yesterday.year && day.month === yesterday.month && day.day === yesterday.day) return `昨天 ${clock}`;
-  const prefix = day.year === current.year ? '' : `${Number(day.year)}年`;
-  return `${prefix}${Number(day.month)}月${Number(day.day)}日 ${clock}`;
+  if (day.year === yesterday.year && day.month === yesterday.month && day.day === yesterday.day) return formatChatText(copy.dateYesterday, values);
+  return formatChatText(day.year === current.year ? copy.dateThisYear : copy.dateOtherYear, values);
 }
 
 export function needsTimeSeparator(current: string, previous?: string): boolean {

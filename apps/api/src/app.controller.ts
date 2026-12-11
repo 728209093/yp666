@@ -1,5 +1,4 @@
 import { Body, CanActivate, Controller, ExecutionContext, Get, HttpCode, Injectable, Post, Put, Param, Query, Req, Res, UnauthorizedException, UploadedFile, UseGuards, UseInterceptors, BadRequestException, ForbiddenException } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { AppService } from './app.service.js';
@@ -7,7 +6,7 @@ import { DatabaseService } from './database.service.js';
 import { adminCookie, cookieOptions, parse, visitorCookie } from './security.js';
 import { captchaProvider } from './config.js';
 import { messageSchema } from './chat-content.js';
-import { maximumUploadBytes } from './media.js';
+import { PublishedUploadInterceptor } from './upload.interceptor.js';
 import { parseVisitQuery, visitMetadata } from './visits.js';
 import { AuthCapacityInterceptor, UploadCapacityInterceptor } from './request-capacity.js';
 
@@ -114,7 +113,7 @@ export class PublicController {
   @Post('visitor/uploads')
   @HttpCode(200)
   @UseGuards(VerifiedUploadGuard)
-  @UseInterceptors(UploadCapacityInterceptor,FileInterceptor('file',{limits:{fileSize:maximumUploadBytes,files:1,fields:4,parts:6,fieldSize:8192}}))
+  @UseInterceptors(UploadCapacityInterceptor,PublishedUploadInterceptor)
   async upload(@UploadedFile()file:Express.Multer.File|undefined,@Req()request:Request,@Res({passthrough:true})response:Response) {
     const record=await visitor(this.app,request,response);
     const {published}=await this.app.site();
@@ -188,8 +187,10 @@ export class AdminController {
   @Post('conversations/:id/messages')
   @HttpCode(200)
   reply(@Param('id')id:string,@Body()body:unknown,@Req()request:Request) {const input=parse(messageSchema,body);return this.app.reply(id,input,(request as Request & {adminSession:{admin:{id:string}}}).adminSession.admin.id);}
+  @Get('uploads/limits')
+  uploadLimits() {return this.app.uploadLimits();}
   @Post('uploads')
-  @UseInterceptors(UploadCapacityInterceptor,FileInterceptor('file',{limits:{fileSize:maximumUploadBytes,files:1,fields:4,parts:6,fieldSize:8192}}))
+  @UseInterceptors(UploadCapacityInterceptor,PublishedUploadInterceptor)
   upload(@UploadedFile()file:Express.Multer.File|undefined,@Req()request:Request) {
     if(!file)throw new BadRequestException('请选择图片或视频文件');
     return this.app.upload(file.buffer,file.originalname,{adminId:(request as Request & {adminSession:{admin:{id:string}}}).adminSession.admin.id});

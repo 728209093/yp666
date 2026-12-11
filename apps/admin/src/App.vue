@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref} from 'vue';
 import {ElMessage, ElMessageBox} from 'element-plus';
-import {ArrowRight, ArrowUpRight, Bell, ChevronDown, CircleHelp, ExternalLink, Footprints, LayoutDashboard, Leaf, LogOut, Menu, MessageCircle, PanelTop, Settings2, ShieldCheck, Sparkles, X} from 'lucide-vue-next';
+import {ArrowRight, ArrowUpRight, Bell, BookOpen, ChevronDown, CircleHelp, ExternalLink, Footprints, LayoutDashboard, Leaf, LogOut, Menu, MessageCircle, PanelTop, Settings2, ShieldCheck, Sparkles, X} from 'lucide-vue-next';
 import {api} from './api';
 import {publicSiteUrl} from './utils';
 const Dashboard = defineAsyncComponent(() => import('./components/Dashboard.vue'));
@@ -9,8 +9,9 @@ const ContentEditor = defineAsyncComponent(() => import('./components/ContentEdi
 const Conversations = defineAsyncComponent(() => import('./components/Conversations.vue'));
 const Security = defineAsyncComponent(() => import('./components/Security.vue'));
 const Visits = defineAsyncComponent(() => import('./components/Visits.vue'));
+const UserGuide = defineAsyncComponent(() => import('./components/UserGuide.vue'));
 
-type Section = 'overview' | 'content' | 'settings' | 'faq' | 'messages' | 'visits' | 'security';
+type Section = 'overview' | 'content' | 'settings' | 'faq' | 'messages' | 'visits' | 'security' | 'guide';
 const nav = [
   {id: 'overview' as Section, label: '工作台概览', icon: LayoutDashboard},
   {id: 'content' as Section, label: '内容管理', icon: PanelTop},
@@ -18,6 +19,7 @@ const nav = [
   {id: 'faq' as Section, label: '常见问题', icon: CircleHelp},
   {id: 'messages' as Section, label: '访客咨询', icon: MessageCircle},
   {id: 'visits' as Section, label: '访问明细', icon: Footprints},
+  {id: 'guide' as Section, label: '操作指南', icon: BookOpen},
 ];
 const active = ref<Section>('overview');
 const menuOpen = ref(false);
@@ -33,7 +35,7 @@ const editorSection = computed(() => ['content', 'settings', 'faq'].includes(act
 
 function syncHash() {
   const value = window.location.hash.replace('#', '') as Section;
-  active.value = ['overview', 'content', 'settings', 'faq', 'messages', 'visits', 'security'].includes(value) ? value : 'overview';
+  active.value = ['overview', 'content', 'settings', 'faq', 'messages', 'visits', 'security', 'guide'].includes(value) ? value : 'overview';
 }
 function navigate(section: string) {window.location.hash = section; active.value = section as Section; menuOpen.value = false;}
 function unauthorized() {authenticated.value = false; username.value = '';}
@@ -94,10 +96,11 @@ onBeforeUnmount(() => {window.removeEventListener('hashchange', syncHash); windo
       <header class="topbar"><div class="topbar-left"><button class="icon-btn mobile-menu" aria-label="展开菜单" @click="menuOpen = true"><Menu :size="22"/></button><span class="breadcrumb-home">工作空间</span><span class="breadcrumb-slash">/</span><strong>{{page}}</strong></div><div class="topbar-right"><a :href="publicSiteUrl" target="_blank" rel="noopener" class="header-preview"><ExternalLink :size="15"/><span>预览网站</span></a><span class="topbar-divider"></span><div class="admin-avatar">{{username.charAt(0).toUpperCase()}}</div><span class="admin-name">{{username}}</span><ChevronDown :size="14" class="muted"/></div></header>
       <main class="main-content">
         <Dashboard v-if="active === 'overview'" @navigate="navigate"/>
-        <ContentEditor v-show="editorSection" :section="active" @dirty="dirty = $event"/>
+        <ContentEditor v-show="editorSection" :section="active" @dirty="dirty = $event" @open-guide="navigate('guide')"/>
         <Conversations v-if="active === 'messages'"/>
         <Visits v-if="active === 'visits'"/>
         <Security v-if="active === 'security'" :username="username"/>
+        <UserGuide v-if="active === 'guide'" @navigate="navigate"/>
       </main>
       <footer class="workspace-footer"><span>青屿 · 每一次连接，都值得用心。</span><span class="footer-status"><i></i>本地工作空间</span></footer>
     </div>

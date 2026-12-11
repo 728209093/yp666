@@ -17,6 +17,7 @@ for (const unavailable of ['randomUUID', 'crypto'] as const) {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       if (path === '/api/admin/auth/me') await route.fulfill({json: {username: 'admin'}});
+      else if (path === '/api/admin/uploads/limits') await route.fulfill({json: defaultDocument.settings});
       else if (path === '/api/admin/content' && ['GET', 'PUT'].includes(request.method())) {
         if (request.method() === 'PUT') saved = request.postDataJSON().document;
         await route.fulfill({json: {draft: saved || document, published: document, publishedAt: null}});

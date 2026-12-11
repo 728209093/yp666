@@ -7,6 +7,7 @@ for (const viewport of [{width: 1920, height: 1080}, {width: 390, height: 844}])
     await page.route('**/api/**', async route => {
       const path = new URL(route.request().url()).pathname;
       if (path === '/api/admin/auth/me') await route.fulfill({json: {username: 'admin'}});
+      else if (path === '/api/admin/uploads/limits') await route.fulfill({json: defaultDocument.settings});
       else if (path === '/api/admin/content' && route.request().method() === 'GET') {
         await route.fulfill({json: {draft: defaultDocument, published: defaultDocument, publishedAt: null}});
       } else {

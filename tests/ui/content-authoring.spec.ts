@@ -11,6 +11,7 @@ test('发布正文可保存字体、字号、颜色，内容视频等待点击�
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (path === '/api/admin/auth/me') await route.fulfill({json: {username: 'admin'}});
+    else if (path === '/api/admin/uploads/limits') await route.fulfill({json: (published || document).settings});
     else if (path === '/api/admin/uploads') {uploads++; await route.fulfill({json: {type: 'video', url: '/uploads/content-video.webm', fileName: 'clip.webm'}});}
     else if (path === '/api/admin/content') {
       if (request.method() === 'PUT') saved = request.postDataJSON().document;

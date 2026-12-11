@@ -5,6 +5,7 @@ import {ArrowLeft, ImagePlus, MessageCircle, RefreshCw, Search, Send, ShieldChec
 import type {ChatMessage, ConversationDetail, ConversationSummary} from '@yp666/shared';
 import {api, upload as uploadFile, type UploadProgress as UploadState} from '../api';
 import {dateTime} from '../utils';
+import {useUploadLimits} from '../upload-limits';
 import {richTextPlain, safeRichText} from '../richtext';
 import MediaPreview from './MediaPreview.vue';
 import RichTextEditor from './RichTextEditor.vue';
@@ -22,6 +23,7 @@ const reply=ref('');
 const sending=ref(false);
 const uploading=ref(false);
 const uploadProgress=ref<UploadState>({percent:null,phase:'uploading'});
+const {uploadLimits,uploadLimitsError,refreshUploadLimits}=useUploadLimits();
 const messageList=ref<HTMLElement>();
 const mediaInput=ref<HTMLInputElement>();
 const mediaKind=ref<'image'|'video'>('image');
@@ -112,11 +114,14 @@ async function choose(kind:'image'|'video'){
 async function upload(event:Event){
   if(sending.value||uploading.value||detailLoading.value)return;
   const input=event.target as HTMLInputElement;const file=input.files?.[0];if(!file)return;
-  const kind=mediaKind.value;const max=(kind==='image'?5:25)*1024*1024;
-  if(file.size>max){ElMessage.warning(kind==='image'?'图片最大 5 MB':'视频最大 25 MB');input.value='';return;}
+  const kind=mediaKind.value;
   if(kind==='image'&&!['image/jpeg','image/png','image/webp','image/avif'].includes(file.type)||kind==='video'&&!['video/mp4','video/webm'].includes(file.type)){ElMessage.warning('请选择支持的图片或 MP4 / WebM 视频');input.value='';return;}
   ++loadId;uploading.value=true;uploadProgress.value={percent:null,phase:'uploading'};uploadController=new AbortController();
   try{
+    const limits=await refreshUploadLimits(uploadController.signal);
+    if(disposed||uploadController.signal.aborted)return;
+    const max=kind==='image'?limits.imageMaxUploadMb:limits.videoMaxUploadMb;
+    if(file.size>max*1024*1024){ElMessage.warning(`${kind==='image'?'图片':'视频'}最大 ${max} MB`);return;}
     const data=new FormData();data.append('file',file);
     const result=await uploadFile<{url:string;type:'image'|'video';fileName:string}>('/admin/uploads',data,{signal:uploadController.signal,onProgress:value=>uploadProgress.value=value});
     if(disposed)return;
@@ -151,7 +156,7 @@ onBeforeUnmount(()=>{disposed=true;++loadId;uploadController?.abort();if(timer)c
             <div class="reply-label"><MessageCircle :size="14"/>回复访客<span>回复会自动同步到访客页面</span></div>
             <RichTextEditor v-model="reply" :disabled="sending||uploading" @send="send()"/>
             <UploadProgress v-if="uploading" :progress="uploadProgress" :sending="sending" :label="mediaKind==='video'?'视频上传进度':'图片上传进度'" @cancel="uploadController?.abort()"/>
-            <div class="reply-footer"><div class="reply-media-actions"><button type="button" :disabled="sending||uploading" title="发送图片，最大 5 MB" @click="choose('image')"><ImagePlus :size="17"/><span>图片</span></button><button type="button" :disabled="sending||uploading" title="发送 MP4 / WebM 视频，最大 25 MB" @click="choose('video')"><Video :size="17"/><span>视频</span></button><small v-if="!uploading">{{replyPlain.length}} / 4000</small></div><el-button type="primary" native-type="submit" :loading="sending" :disabled="!replyPlain||uploading"><Send :size="14"/>发送回复</el-button></div>
+            <p v-if="uploadLimitsError" class="field-hint" role="status">{{uploadLimitsError}}</p><div class="reply-footer"><div class="reply-media-actions"><button type="button" :disabled="sending||uploading" :title="uploadLimits ? `发送图片，最大 ${uploadLimits.imageMaxUploadMb} MB` : uploadLimitsError || '正在读取上传限制…'" @click="choose('image')"><ImagePlus :size="17"/><span>图片</span></button><button type="button" :disabled="sending||uploading" :title="uploadLimits ? `发送 MP4 / WebM 视频，最大 ${uploadLimits.videoMaxUploadMb} MB` : uploadLimitsError || '正在读取上传限制…'" @click="choose('video')"><Video :size="17"/><span>视频</span></button><small v-if="!uploading">{{replyPlain.length}} / 4000</small></div><el-button type="primary" native-type="submit" :loading="sending" :disabled="!replyPlain||uploading"><Send :size="14"/>发送回复</el-button></div>
             <input ref="mediaInput" type="file" :accept="mediaKind==='image'?'image/jpeg,image/png,image/webp,image/avif':'video/mp4,video/webm'" aria-label="上传聊天媒体" hidden @change="upload"/>
           </form>
         </template>

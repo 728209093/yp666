@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
+import { readFile } from 'node:fs/promises';
 import { decodeUpload, maximumUploadBytes } from '../src/media.js';
 
 test('image upload is actually decoded and re-encoded without source metadata',async()=>{
@@ -21,6 +22,63 @@ test('SVG, HTML, fake videos and oversized uploads are rejected',async()=>{
   await assert.rejects(()=>decodeUpload(Buffer.alloc(maximumUploadBytes+1),'big.mp4'));
   const fakeMp4=Buffer.from('000000186674797069736f6d0000020069736f6d69736f32','hex');
   await assert.rejects(()=>decodeUpload(fakeMp4,'clip.mp4'));
+});
+
+test('upload limits reject videos above 50 MB while images remain limited to 5 MB', async()=>{
+  await assert.rejects(()=>decodeUpload(Buffer.alloc(50*1024*1024+1),'large.webm'), /视频最大支持 50 MB/);
+  const png=await sharp({create:{width:24,height:16,channels:3,background:'#dc2345'}}).png().toBuffer();
+  const oversizedImage=Buffer.alloc(5*1024*1024+1);
+  png.copy(oversizedImage);
+  await assert.rejects(()=>decodeUpload(oversizedImage,'large.png'), /图片最大支持 5 MB/);
+});
+
+test('image limits follow detected content even when a larger video allowance or misleading filename is supplied',async()=>{
+  const png=await sharp({create:{width:24,height:16,channels:3,background:'#dc2345'}}).png().toBuffer();
+  const image=Buffer.alloc(2*1024*1024);png.copy(image);
+  await assert.rejects(()=>decodeUpload(image,'pretend-video.mp4',{imageMaxUploadMb:1,videoMaxUploadMb:100}),/图片最大支持 1 MB/);
+  const accepted=await decodeUpload(image,'large.png',{imageMaxUploadMb:2,videoMaxUploadMb:1});
+  assert.equal(accepted.type,'image');
+  const larger=Buffer.alloc(6*1024*1024);png.copy(larger);
+  assert.equal((await decodeUpload(larger,'large.png',{imageMaxUploadMb:8,videoMaxUploadMb:50})).type,'image');
+});
+
+test('video size cannot bypass its published limit through a larger image allowance',async()=>{
+  const mp4=Buffer.alloc(2*1024*1024);
+  Buffer.from('000000186674797069736f6d0000020069736f6d69736f32','hex').copy(mp4);
+  await assert.rejects(()=>decodeUpload(mp4,'video.mp4',{imageMaxUploadMb:20,videoMaxUploadMb:1}),/视频最大支持 1 MB/);
+});
+
+test('valid videos follow configurable limits below, at and above the old 50 MB boundary', {skip: !process.env.FFPROBE_PATH}, async()=>{
+  const fixture=await readFile(new URL('../../../tests/fixtures/browser-recorded.webm',import.meta.url));
+  const segment=fixture.indexOf(Buffer.from('18538067','hex'));
+  assert.ok(segment>=0);
+  let sizeLength=1;
+  for(let mask=0x80; !(fixture[segment+4]!&mask); mask>>=1) sizeLength++;
+  // Unknown-length EBML segment permits a trailing Void without changing the video frames.
+  fixture.fill(0xff,segment+4,segment+4+sizeLength);
+  fixture[segment+4]=(1<<(9-sizeLength))-1;
+  for(const megabytes of [26,50,60]) {
+    const video=Buffer.alloc(megabytes*1024*1024);
+    fixture.copy(video);
+    video[fixture.length]=0xec;
+    video.writeUInt32BE(0x10000000|(video.length-fixture.length-5),fixture.length+1);
+    const decoded=await decodeUpload(video,'boundary.webm',{imageMaxUploadMb:5,videoMaxUploadMb:megabytes});
+    assert.equal(decoded.type,'video');
+    assert.equal(decoded.extension,'webm');
+    assert.equal(decoded.data.length,video.length);
+    assert.strictEqual(decoded.data,video);
+    await assert.rejects(()=>decodeUpload(video,'boundary.webm',{imageMaxUploadMb:5,videoMaxUploadMb:megabytes-1}),/视频最大支持/);
+  }
+});
+
+test('decoded uploads use configured size messages for the actual media type',async()=>{
+  const messages={imageTooLarge:'照片请缩小到 {size} MB',videoTooLarge:'作品请控制在 {size} MB'};
+  const png=await sharp({create:{width:24,height:16,channels:3,background:'#dc2345'}}).png().toBuffer();
+  const image=Buffer.alloc(2*1024*1024);png.copy(image);
+  await assert.rejects(()=>decodeUpload(image,'pretend-video.mp4',{imageMaxUploadMb:1,videoMaxUploadMb:3},messages),/照片请缩小到 1 MB/);
+  const video=Buffer.alloc(2*1024*1024);
+  Buffer.from('000000186674797069736f6d0000020069736f6d69736f32','hex').copy(video);
+  await assert.rejects(()=>decodeUpload(video,'clip.mp4',{imageMaxUploadMb:3,videoMaxUploadMb:1},messages),/作品请控制在 1 MB/);
 });
 
 test('browser-recorded WebM without a duration header is accepted after frame decoding', {skip: !process.env.FFPROBE_PATH}, async()=>{

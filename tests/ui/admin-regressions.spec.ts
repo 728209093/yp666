@@ -19,6 +19,7 @@ async function mockAdmin(page: Page, handle: (route: Route, path: string) => Pro
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (await handle(route, path)) return;
+    if (path === '/api/admin/uploads/limits') {await route.fulfill({json: defaultDocument.settings}); return;}
     if (path === '/api/admin/auth/me') {
       await route.fulfill({json: {username: 'admin'}});
     } else if (path === '/api/admin/content') {

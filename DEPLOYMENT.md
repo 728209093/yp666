@@ -59,6 +59,12 @@ scp ../yp666-release.tar.gz root@your-server:/tmp/yp666-release.tar.gz
 
 归档文件应保存在仓库外，避免误加入下一次提交。也可以在服务器克隆仓库并检出所需提交；不要将个人 GitHub Token 放入 URL 或配置文件。
 
+`git archive HEAD` 只包含已提交版本，不包含未提交修改或未跟踪的新文件。发布前应核对压缩包内容与待发布版本一致。若从工作区制作发布包，应按经过核对的源码清单打包，同时包含已修改文件和需要的新文件，不能只打包 `git ls-files` 已跟踪的路径。
+
+聊天配置和后台指南版本需要包含新增的 `packages/shared/src/chat-settings.ts`、`entry-settings.ts`、`typography-settings.ts`，以及 `apps/api/src/upload.interceptor.ts`、`apps/admin/src/upload-limits.ts`、`apps/admin/src/components/UserGuide.vue`。还必须包含 `docs/用户操作指南.md`：后台构建直接读取该文档，缺失会导致构建失败。根目录和各应用的 `package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、构建配置及 `deploy` 目录应与源码保持同一版本；后台 Markdown 渲染依赖由锁文件安装。
+
+不要把本机 `.env.local`、`.local`、真实证书或密钥、数据库连接笔记、`data` 上传内容、数据库备份、日志、测试报告和浏览器配置打入源码发布包。可以保留无秘密的 `.env.example`。也不要上传 Windows 的 `node_modules` 或本地 `dist` 作为 Linux 服务依赖；在服务器新 release 中安装依赖并重新构建，运行配置、证书和上传目录继续通过下述符号链接复用服务器 `shared` 内容。
+
 服务器上为本次发布创建独立目录并构建。以下命令要求构建工具已进入 `PATH`：
 
 ```sh
@@ -85,13 +91,17 @@ pnpm --filter @yp666/admin build
 
 先验证配置和数据库可连接。已有项目数据库不需要再次初始化，也不要在正式站点上运行会修改内容的端到端测试。新建空数据库时，可按 [数据库说明](./DATABASE.example.md) 初始化。
 
+聊天文字、字号、动态上传上限及后台操作指南这次升级不改变数据库表结构。设置继续保存在现有 `Site.draft` / `Site.published` 的 JSON 中，旧内容缺少的新字段由应用补充默认值；已有媒体消息和访问明细版本的数据库无需执行迁移、`db:push` 或重置。下面两项历史迁移只适用于尚未升级对应功能的旧数据库，不能因为这次部署而重复执行。
+
 升级到支持媒体消息的版本前，先备份项目数据库和 shared/data，再执行 [媒体消息迁移](./deploy/migrations/20261125-chat-media.sql)。该迁移仅新增消息字段和上传记录表，保留原有账号、设置和聊天数据；不要对已有库运行重置命令。新 release 完成构建和迁移后再切换 current。
 
 升级到访问明细版本前，先备份 `Visit` 表结构和数据，再使用具备项目库 ALTER 权限的账号执行 [访问明细迁移](./deploy/migrations/20261126-visit-details.sql)，每个数据库执行一次。迁移仅新增列，将历史最近访问时间回填为原始首次访问时间，不改动每日去重唯一键和已有计数；历史 IP、设备等无法补采。先完成迁移，再启动新 API。新增字段兼容旧 API，回退代码时保留这些列即可。新建空库使用初始化命令时已包含这些字段。
 
 访问明细使用 API 经可信代理解析的客户端 IP。按照上述 `TRUST_PROXY=loopback` 与 Nginx 模板部署才能记录真实外部地址；本地浏览器经 Vite 代理访问可能显示回环地址。不要直接信任客户端传入的转发头。设备、系统和浏览器根据 User-Agent 推断，IP 不用于合并访客。
 
-Nginx 模板已将请求上限设置为 27 MB，用于接收最多 25 MB 的视频及 multipart 元数据。应用分别限制图片为 5 MB、视频为 25 MB，并验证实际文件内容。
+Nginx HTTPS 模板设置 `client_max_body_size 202m`，用于接收最高 200 MB 的视频及 multipart 表单开销。应用默认图片上限为 5 MB、视频为 50 MB；后台「页面设置 → 聊天提示与上传」可把图片上限设为 1–20 MB、视频上限设为 1–200 MB，均为整数，每 MB 按 1024 × 1024 字节计算。保存草稿不改变实际限制，发布后访客聊天、客服媒体回复及内容上传统一采用已发布上限，并校验文件实际类型和内容；已上传文件仍可访问。
+
+升级已有站点时，需要同步调整实际生效的 Nginx 配置，不能只更新仓库模板。每个对外提供本项目上传接口的 HTTPS 域名都应允许 `202m`；检查是否存在更低的 `location` 级设置或上游代理限制。保留原有域名、证书和后台入口，执行 `nginx -t` 通过后再重载 Nginx。Nginx 的请求上限用于允许完整请求到达应用，具体文件大小仍由后台已发布设置限制。
 
 运行时只需读取 release 下的代码和依赖；不要给服务账号代码写权限。Nginx 的 `www-data` 用户需要遍历 release 目录并读取两个 `dist` 目录，shared 配置不必对其开放。
 

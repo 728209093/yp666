@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { cleanRichText, messageSchema, normalizeMessage, richTextPlain } from '../src/chat-content.js';
 import { AppService } from '../src/app.service.js';
 import type { DatabaseService } from '../src/database.service.js';
+import {defaultDocument} from '@yp666/shared';
 
 test('rich replies preserve supported formatting while removing executable HTML and unsafe URLs',()=>{
   const safe=cleanRichText('<p onclick="alert(1)"><span style="color:#e60000;background-image:url(javascript:alert(1))">红字</span><b>粗体</b><font color="#00aabb">蓝字</font><a href="javascript:alert(1)">坏链接</a><a href="https://example.com" onclick="evil()">链接</a><img src=x onerror=evil()><script>alert(1)</script><iframe src=x></iframe></p>');
@@ -12,6 +13,24 @@ test('rich replies preserve supported formatting while removing executable HTML 
   assert.match(safe,/href="https:\/\/example.com" target="_blank" rel="noopener noreferrer"/);
   assert.doesNotMatch(safe,/onclick|javascript:|background-image|<script|<iframe|<img|onerror/);
   assert.equal(richTextPlain('<p>你好 <b>世界</b></p>'),'你好 世界');
+});
+
+test('empty welcome settings do not create fixed text and configured whitespace stays intact', async () => {
+  for (const welcome of ['', '   ', '  自定义欢迎语\n欢迎咨询  ']) {
+    const document = structuredClone(defaultDocument);
+    document.settings.welcomeMessage = welcome;
+    let firstMessage: {content:string} | undefined;
+    const created: {role:string;content:string}[] = [];
+    const transaction = {conversation:{update:async()=>({})},message:{create:async({data}:{data:{role:string;content:string}})=>{created.push(data);return data;}}};
+    const db = {
+      site:{findUnique:async()=>({draft:document,published:document})},
+      conversation:{upsert:async({create}:{create:{messages?:{create:{content:string}}}})=>{firstMessage=create.messages?.create;return {id:'conversation'};},findUnique:async()=>({messages:[]})},
+      $transaction:async(callback:(tx:typeof transaction)=>Promise<void>)=>callback(transaction),
+    };
+    await new AppService(db as unknown as DatabaseService).sendVisitor('visitor',messageSchema.parse({content:'咨询服务'}));
+    assert.equal(firstMessage?.content,welcome.trim()?welcome:undefined);
+    assert.deepEqual(created.map(({role,content})=>({role,content})),[{role:'visitor',content:'咨询服务'}]);
+  }
 });
 
 test('visitor text remains literal and visitor rich HTML is refused',()=>{
